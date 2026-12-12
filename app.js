@@ -12,8 +12,16 @@ window.FIGURES = window.FIGURES || {};
 /* ---------- 상수와 헬퍼(전역, 노트 파일에서 그대로 사용) ---------- */
 const assets = 'media/shots/';
 const el = document.querySelector('#content');
-const TOPIC_KEY = { '모델': 'model', '드론': 'drone', '에이전트': 'agent', '게임': 'agent', '교내': 'model' };
-const CATEGORY_LABEL = { '프로젝트': '프로젝트', '실험': '비교 실험', '비교 실험': '비교 실험' };
+const TOPIC_KEY = { '모델': 'model', '드론': 'drone', '에이전트': 'agent', '게임': 'agent', '애니메이션': 'agent', '교내': 'model' };
+const CATEGORY_LABEL = { '프로젝트': '프로젝트', '실험': '비교 실험', '비교 실험': '비교 실험', '창작물': '창작물' };
+/* 목록 화면 셋. view 는 주소(#projects 등)와 사이드바 data-view, topics 는 그 화면의 분류 버튼(해당 노트가 있는 것만 보임). */
+const LISTS = {
+  '프로젝트': { view: 'projects', intro: '구현 과정과 결과를 정리했습니다.', topics: ['모델', '드론', '에이전트', '게임', '교내'] },
+  '실험': { view: 'experiments', intro: '조건을 정하고 결과를 비교한 기록입니다.', topics: [] },
+  '창작물': { view: 'creations', intro: '게임과 애니메이션을 만들면서 어떤 부분을 왜 고쳤는지 적었습니다.', topics: ['게임', '애니메이션'] }
+};
+const listOf = category => LISTS[category] || LISTS['프로젝트'];
+const categoryOfView = view => Object.keys(LISTS).find(c => LISTS[c].view === view);
 const LINK_KIND = {
   live: { order: 0, label: '서비스 이용해보기', icon: '<svg class="cta-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg>' },
   entry: { order: 1, label: '출품 페이지', icon: '<svg class="cta-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16v12H4zM4 11h16"/></svg>' },
@@ -30,10 +38,10 @@ const todo = text => `<mark class="todo" title="확인이 필요한 값">${esc(t
 const fig = (content, caption, style = '') => `<figure class="article-figure"${style ? ` style="${esc(style)}"` : ''}>${content}${caption ? `<figcaption>${caption}</figcaption>` : ''}</figure>`;
 /* 캡처 비교 격자. names 는 media/shots/ 안의 파일명. */
 const comparison = (names, labels) => `<div class="compare-grid">${names.map((n, i) => `<figure><img src="${esc(assets + n)}" alt="${esc(labels[i])}의 결과 화면" loading="lazy"><figcaption>${esc(labels[i])}</figcaption></figure>`).join('')}</div>`;
-/* 포스터 + 재생 버튼 facade. 클릭할 때만 iframe 을 만든다. height 는 px 숫자(없으면 16:9). */
-function demoBlock({ src, poster, title = '데모', caption = '', height, note = '', autoplay = false }) {
+/* 포스터 + 재생 버튼 facade. 클릭할 때만 iframe 을 만든다. height 는 px 숫자(없으면 16:9). label 을 '' 로 주면 글자 없이 재생 아이콘만 둔다. */
+function demoBlock({ src, poster, title = '데모', caption = '', height, note = '', autoplay = false, label = '체험 시작' }) {
   const style = height ? ` style="--demo-height:${Number(height) || 0}px"` : '';
-  return `<div class="demo-block${height ? ' has-height' : ''}" data-demo-src="${esc(src)}" data-demo-title="${esc(title)}"${autoplay ? ' data-demo-autoplay="1"' : ''}${style}><div class="demo-stage">${poster ? `<img class="demo-poster" src="${esc(poster)}" alt="" width="1600" height="900" loading="lazy" decoding="async">` : '<div class="demo-poster demo-poster-empty" aria-hidden="true"></div>'}<button type="button" class="demo-play" aria-label="${esc(title)} 재생"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg><span>체험 시작</span></button></div>${caption ? `<p class="demo-caption">${caption}</p>` : ''}${note ? `<p class="demo-note">${note}</p>` : ''}</div>`;
+  return `<div class="demo-block${height ? ' has-height' : ''}" data-demo-src="${esc(src)}" data-demo-title="${esc(title)}"${autoplay ? ' data-demo-autoplay="1"' : ''}${style}><div class="demo-stage">${poster ? `<img class="demo-poster" src="${esc(poster)}" alt="" width="1600" height="900" loading="lazy" decoding="async">` : '<div class="demo-poster demo-poster-empty" aria-hidden="true"></div>'}<button type="button" class="demo-play${label ? '' : ' is-icon'}" aria-label="${esc(title)} 재생"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>${label ? `<span>${esc(label)}</span>` : ''}</button></div>${caption ? `<p class="demo-caption">${caption}</p>` : ''}${note ? `<p class="demo-note">${note}</p>` : ''}</div>`;
 }
 
 /* ---------- 노트 접근 ---------- */
@@ -43,7 +51,7 @@ const visibleNotes = () => posts.filter(p => !p.draft);
 const topicKey = p => TOPIC_KEY[p.topic] || 'agent';
 const categoryOf = p => p.category === '비교 실험' ? '실험' : (p.category || '프로젝트');
 const categoryLabel = p => CATEGORY_LABEL[categoryOf(p)] || categoryOf(p);
-const categoryHash = p => categoryOf(p) === '프로젝트' ? '#projects' : '#experiments';
+const categoryHash = p => '#' + listOf(categoryOf(p)).view;
 const toolsOf = p => Array.isArray(p.tools) ? p.tools : String(p.tools || '').split(',').map(s => s.trim()).filter(Boolean);
 const sectionHTML = s => typeof s.html === 'function' ? s.html() : String(s.html ?? '');
 const sectionId = (s, i) => 'sec-' + String(s.id || i).replace(/[^\w-]/g, '-');
@@ -106,8 +114,10 @@ function listRow(p) {
   const hasLink = (p.links || []).some(l => l && l.href);
   return `<a class="note-row node-card" href="#note/${esc(p.id)}" data-kind="${esc(p.id)}" data-topic="${topicKey(p)}"><div class="node-card-media">${thumb(p)}<span class="badge badge-plain media-category">${esc(p.tag)}</span></div><div class="node-card-content"><span class="node-card-meta">${esc(p.date)}<span>${esc(categoryLabel(p))}${hasLink ? LINK_ICON : ''}</span></span><h3><span>${esc(p.title)}</span></h3><p class="clamp-2">${shows}</p></div><div class="node-card-footer"><span class="chip-row">${chips}</span><span class="node-open">열어보기 <b aria-hidden="true">↗</b></span></div></a>`;
 }
-function filters() {
-  const topics = ['전체', ...['모델', '드론', '에이전트', '게임', '교내'].filter(t => visibleNotes().some(p => categoryOf(p) === '프로젝트' && p.topic === t))];
+function filters(category) {
+  const found = listOf(category).topics.filter(t => visibleNotes().some(p => categoryOf(p) === category && p.topic === t));
+  if (!found.length) return '';
+  const topics = ['전체', ...found];
   return `<div class="tabs" aria-label="노트 주제">${topics.map(t => `<button class="filter" data-filter="${t}" aria-pressed="${t === selectedTopic}">${t}</button>`).join('')}</div>`;
 }
 function renderList(category) {
@@ -117,9 +127,9 @@ function renderList(category) {
   document.querySelectorAll('[data-filter]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.filter === selectedTopic)));
 }
 function list(category) {
-  const label = category === '프로젝트' ? '프로젝트' : '비교 실험';
-  if (category !== '프로젝트' || !visibleNotes().some(p => categoryOf(p) === category && p.topic === selectedTopic)) selectedTopic = '전체';
-  el.innerHTML = `<section class="intro"><div><span class="eyebrow">WORK INDEX</span><h1>${label}</h1><p>${category === '프로젝트' ? '구현 과정과 결과를 정리했습니다.' : '조건을 정하고 결과를 비교한 기록입니다.'}</p></div></section><section id="notes"><div class="section-label"><h2>전체 기록</h2>${category === '프로젝트' ? filters() : ''}</div><div class="note-list node-grid" id="notes-list"></div></section>`;
+  const label = CATEGORY_LABEL[category] || category;
+  if (!visibleNotes().some(p => categoryOf(p) === category && p.topic === selectedTopic)) selectedTopic = '전체';
+  el.innerHTML = `<section class="intro"><div><span class="eyebrow">WORK INDEX</span><h1>${label}</h1><p>${listOf(category).intro}</p></div></section><section id="notes"><div class="section-label"><h2>전체 기록</h2>${filters(category)}</div><div class="note-list node-grid" id="notes-list"></div></section>`;
   renderList(category);
   document.querySelectorAll('[data-filter]').forEach(b => b.addEventListener('click', () => { selectedTopic = b.dataset.filter; renderList(category); }));
 }
@@ -273,10 +283,10 @@ function renderView(h) {
   let view = 'home', crumb = '전체', title = 'Portfolio', isProject = false;
   if (h.startsWith('note/')) {
     const p = findNote(h.slice(5));
-    if (p) { recordView(p.id); article(p); isProject = true; crumb = `${categoryLabel(p)} / ${p.tag}`; title = `${p.title} / Portfolio`; view = categoryOf(p) === '프로젝트' ? 'projects' : 'experiments'; }
+    if (p) { recordView(p.id); article(p); isProject = true; crumb = `${categoryLabel(p)} / ${p.tag}`; title = `${p.title} / Portfolio`; view = listOf(categoryOf(p)).view; }
     else { el.innerHTML = '<section class="intro"><div><h1>노트를 찾을 수 없습니다.</h1><p><a href="#projects">프로젝트 목록으로 돌아가기</a></p></div></section>'; crumb = '없는 노트'; title = '노트를 찾을 수 없습니다 / Portfolio'; view = ''; }
   } else if (h === 'about') { about(); view = 'about'; crumb = 'About me'; title = 'About me / Portfolio'; }
-  else if (h === 'projects' || h === 'experiments') { const category = h === 'projects' ? '프로젝트' : '실험'; list(category); view = h; crumb = CATEGORY_LABEL[category]; title = `${crumb} / Portfolio`; }
+  else if (categoryOfView(h)) { const category = categoryOfView(h); list(category); view = h; crumb = CATEGORY_LABEL[category]; title = `${crumb} / Portfolio`; }
   else { home(); }
   document.body.classList.toggle('project-view', isProject);
   document.body.classList.remove('post-view');
@@ -313,10 +323,11 @@ document.addEventListener('DOMContentLoaded', () => {
     if (seen.has(p.id)) console.warn('중복 노트 id', p.id); seen.add(p.id);
     for (const key of ['id', 'title', 'summary', 'topic', 'category', 'date', 'tag', 'sections']) if (p[key] === undefined) console.warn('노트 필드 누락', p.id, key);
   }
-  const counts = { projects: visibleNotes().filter(p => categoryOf(p) === '프로젝트').length, experiments: visibleNotes().filter(p => categoryOf(p) === '실험').length };
-  const pSmall = document.querySelector('[data-view=projects] small'), eSmall = document.querySelector('[data-view=experiments] small');
-  if (pSmall) pSmall.textContent = `구현한 작업 ${counts.projects}개`;
-  if (eSmall) eSmall.textContent = `실험 기록 ${counts.experiments}개`;
+  const count = category => visibleNotes().filter(p => categoryOf(p) === category).length;
+  const small = view => document.querySelector(`[data-view=${view}] small`);
+  if (small('projects')) small('projects').textContent = `구현한 작업 ${count('프로젝트')}개`;
+  if (small('experiments')) small('experiments').textContent = `실험 기록 ${count('실험')}개`;
+  if (small('creations')) small('creations').textContent = `게임과 애니메이션 ${count('창작물')}개`;
   route();
 });
 

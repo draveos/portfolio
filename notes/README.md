@@ -15,8 +15,8 @@
     order: 10,                    // 작을수록 앞. 10 단위로 띄워 사이에 끼울 수 있게
     title: '1.49GB를 1.37GB로 줄이기',          // 24자 이하 권장
     summary: '레이어별로 응답을 비교하고, 8비트로 남길 모듈을 골랐습니다.',   // 한 줄
-    topic: '모델',                // '모델' | '드론' | '에이전트'  (홈의 장, 분야 필터, 색 틴트가 여기에 묶임)
-    category: '프로젝트',         // '프로젝트' | '실험'
+    topic: '모델',                // '모델' | '드론' | '에이전트' | '교내' | '게임' | '애니메이션'  (홈의 장, 분야 필터, 색 틴트가 여기에 묶임)
+    category: '프로젝트',         // '프로젝트' | '실험' | '창작물'(사이드바의 창작물 탭. topic 은 '게임' 이나 '애니메이션')
     date: '2026.01–02',
     tools: ['PyTorch', 'GPTQ', 'vLLM'],          // 배열 → 칩. 목록 카드엔 앞 3개
     tag: 'EXAONE 경량화',          // 짧은 라벨(빵부스러기, 목록 배지, 홈 장 링크)
@@ -57,7 +57,7 @@
 | `todo(text)` | 확인 안 된 값의 노란 표시 `<mark class="todo">`. 숫자를 지어내지 말고 이걸 남김 |
 | `esc(text)` | HTML 이스케이프. 사용자 입력이나 `<`, `&` 가 든 문자열에 |
 | `comparison([파일명…], [라벨…])` | `media/shots/` 캡처 비교 격자 |
-| `demoBlock({src, poster, title, caption, height, note})` | 포스터 + 재생 버튼. 클릭 시에만 iframe 생성, 글을 떠나면 제거. iframe 에 `postMessage({type:'portfolio:visible', visible})` 를 보냄 |
+| `demoBlock({src, poster, title, caption, height, note, label})` | 포스터 + 재생 버튼(`label: ''` 이면 글자 없이 아이콘만). 클릭 시에만 iframe 생성, 글을 떠나면 제거. iframe 에 `postMessage({type:'portfolio:visible', visible})` 를 보냄 |
 | `assets` | `'media/shots/'` 문자열 |
 | `window.FIGURES.<name>()` | `figures/` 의 코드 그림(layerSensitivity, exaoneRecipes, exaoneProxy, officeFlow, floraMemory, floraSurfaces, floraTurn, quoridorWins). `fig(FIGURES.officeFlow(), '캡션')` 처럼 씀 |
 

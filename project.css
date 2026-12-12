@@ -443,3 +443,10 @@ html.motion-paused .nav-ink [pathLength]{transition:none}
 @media(max-width:720px){
   .project-page .article-body .article-figure{padding:14px}
 }
+
+/* 탭이 다섯 개가 된 뒤(창작물 추가, 2026-12-13) 좁은 휴대폰에서 한 줄에 모두 보이게 간격을 줄인다. 아주 좁으면 아이콘을 뺀다. */
+@media(max-width:430px){.sidebar .nav-link{padding:8px 5px;gap:5px}.sidebar .nav-link svg{width:15px;height:15px}}
+@media(max-width:380px){.sidebar .nav-link .nav-icon{display:none}.sidebar .nav-link{padding:8px 7px}}
+/* 글자 없는 재생 단추(demoBlock 의 label 이 빈 문자열일 때) */
+.demo-play.is-icon{width:56px;height:56px;padding:0;justify-content:center;border-radius:50%}
+.demo-play.is-icon svg{width:22px;height:22px;margin-left:2px}

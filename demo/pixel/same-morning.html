@@ -1,0 +1,766 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>같은 아침</title>
+<style>
+html,body{margin:0;height:100%;background:#06070b;overflow:hidden}
+body{display:flex;align-items:center;justify-content:center}
+#film{image-rendering:pixelated;display:block}
+#veil{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(6,7,11,.5);cursor:pointer;transition:opacity .6s}
+#veil.gone{opacity:0;pointer-events:none}
+#veil span{width:84px;height:84px;border-radius:50%;border:2px solid rgba(244,236,214,.85);display:flex;align-items:center;justify-content:center;transition:transform .2s}
+#veil:hover span{transform:scale(1.06)}
+#veil i{width:0;height:0;border-left:24px solid #f4ecd6;border-top:15px solid transparent;border-bottom:15px solid transparent;margin-left:7px}
+#track{position:fixed;left:0;right:0;bottom:0;height:3px;background:rgba(255,255,255,.07);opacity:0;transition:opacity .3s}
+body.paused #track{opacity:1}
+#bar{height:100%;width:0;background:#6ff0e0}
+</style>
+</head>
+<body class="paused">
+<canvas id="film" aria-label="같은 아침. 한 사람이 식탁에서 같은 아침을 되풀이하는 60초 애니메이션"></canvas>
+<div id="veil" role="button" tabindex="0" aria-label="재생"><span><i></i></span></div>
+<div id="track"><div id="bar"></div></div>
+<script>
+'use strict';
+/* 같은 아침: 기본 도구. 모든 그림은 여기 있는 함수로 코드에서 그린다.
+   Buf 는 색 번호를 찍는 작은 판이다. 도형을 찍은 뒤 flush 하면 바깥 윤곽선과 왼쪽 위에서 오는 빛의 명암이 저절로 붙는다. */
+const W = 320, H = 180, RH = 160, DUR = 60;
+const Q = new URLSearchParams(location.search);
+const mk = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+const cl = (v, a = 0, b = 1) => v < a ? a : v > b ? b : v, lp = (a, b, t) => a + (b - a) * t;
+const sm = t => { t = cl(t); return t * t * (3 - 2 * t); }, seg = (t, a, b) => cl((t - a) / (b - a)), ss = (t, a, b) => sm(seg(t, a, b));
+const hs = (a, b = 0) => { const n = Math.sin(a * 127.1 + b * 311.7) * 43758.5453; return n - Math.floor(n); };
+const mix = (a, b, t) => [lp(a[0], b[0], t), lp(a[1], b[1], t), lp(a[2], b[2], t)];
+const rgb = c => 'rgb(' + (c[0] | 0) + ',' + (c[1] | 0) + ',' + (c[2] | 0) + ')';
+/* 열쇠 장면 사이를 부드럽게 잇는다. 값은 숫자 또는 [x, y] */
+function tr(u, k) {
+  if (u <= k[0][0]) return k[0][1];
+  for (let i = 1; i < k.length; i++) if (u <= k[i][0]) {
+    const a = k[i - 1], b = k[i], f = sm((u - a[0]) / ((b[0] - a[0]) || 1));
+    return typeof a[1] === 'number' ? lp(a[1], b[1], f) : [lp(a[1][0], b[1][0], f), lp(a[1][1], b[1][1], f)];
+  }
+  return k[k.length - 1][1];
+}
+/* 두 마디 관절: 어깨 a 에서 손 b 까지, 팔꿈치가 굽는 쪽은 s */
+function ik(a, b, l1, l2, s) {
+  let dx = b[0] - a[0], dy = b[1] - a[1], d = Math.hypot(dx, dy) || .001, hx = b[0], hy = b[1];
+  const m = l1 + l2 - .01;
+  if (d > m) { hx = a[0] + dx / d * m; hy = a[1] + dy / d * m; d = m; }
+  d = Math.max(d, Math.abs(l1 - l2) + .01);
+  const a1 = Math.acos(cl((l1 * l1 + d * d - l2 * l2) / (2 * l1 * d), -1, 1)), base = Math.atan2(hy - a[1], hx - a[0]);
+  return [[a[0] + l1 * Math.cos(base + s * a1), a[1] + l1 * Math.sin(base + s * a1)], [hx, hy]];
+}
+
+/* 색: 번호 0 은 빈 곳, 1 은 윤곽선. 나머지는 [기본, 밝은 면, 어두운 면] */
+const PAL = [null, { c: [44, 33, 38], ol: [44, 33, 38] }], OUT = 1;
+const hx3 = h => [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+function P(c, hi, lo) {
+  const e = { c: hx3(c), hi: hi ? hx3(hi) : null, lo: lo ? hx3(lo) : null }, b = e.lo || e.c;
+  e.ol = [b[0] * .5 + 8, b[1] * .46 + 6, b[2] * .5 + 14];      /* 윤곽선은 검정 하나로 두르지 않고 그 물건의 어두운 색에서 뽑는다 */
+  PAL.push(e); return PAL.length - 1;
+}
+const SKIN = P('f0c9a4', 'f9ddc0', 'd8a680'), SKINLO = P('d8a680'), HAIR = P('3a2a2e', '5a4248', '2b1e22'), EYE = P('2a1d22');
+const ROBE = P('5b82b8', '82a6d6', '44659a'), ROBE2 = P('4a6da2', '5f82b6', '3c5a8a'), CREAM = P('f1e7d2', 'fffaee', 'd6c7a8');
+const PANTS = P('ece4d0', 'fbf6e8', 'cfc4a8'), PANTS2 = P('d2c8ae', 'e2d9c0', 'b8ad92'), SLIP = P('c8554a', 'e0766a', 'a64037');
+const TAN = P('d98e4a', 'efab68', 'b56f35'), DOGC = P('f6e3c4', 'fff4de', 'dcc7a2'), NOSE = P('2a1d22'), CYAN = P('6ff0e0');
+const COPPER = P('c9773c', 'e89c5e', 'a35a28'), DARKM = P('4a3a3c', '655255', '382a2c');
+const CUPW = P('f6f1e4', 'ffffff', 'd2cab6'), TEA = P('8a5632');
+const WOOD = P('8a5a3a', 'aa774c', '6c432a'), WOOD2 = P('6f4a34', '8c6246', '553524'), WHITEF = P('efe6d2', 'fffaf0', 'cbbd9f');
+const TEAL = P('3f7f7c', '57a09b', '2f6462'), TEALLO = P('2f6462'), BRASS = P('d7a94e', 'f2cc72', 'b18436');
+const BKR = P('b4483f', 'cc6258', '963a32'), BKB = P('3f5f8f', '5778a8', '314c74'), BKG = P('4f7a54', '66946a', '3e6243'), BKO = P('d0a04a', 'e6ba66', 'b0853a'), BKP = P('6e4a6f', '876287', '583a59');
+const LEAF = P('4f8a54', '6eaa6c', '3a6c43'), POT = P('b56a45', 'cf8660', '945434');
+const BED = P('8f3f4a', 'ac5560', '73303b'), BEDRIM = P('e8d8b8', 'fff0d2', 'cbb994'), RAD = P('d9d2c2', 'efe9db', 'b7ae9b');
+
+class Buf {
+  constructor(w, h) { this.w = w; this.h = h; this.d = new Uint8Array(w * h); this.reset(true); }
+  reset(all) { if (all) this.d.fill(0); else for (let y = this.y0; y <= this.y1; y++) this.d.fill(0, y * this.w + this.x0, y * this.w + this.x1 + 1); this.x0 = this.w; this.y0 = this.h; this.x1 = -1; this.y1 = -1; }
+  bb(x0, y0, x1, y1) {
+    x0 = Math.max(0, Math.floor(x0) - 1); y0 = Math.max(0, Math.floor(y0) - 1); x1 = Math.min(this.w - 1, Math.ceil(x1) + 1); y1 = Math.min(this.h - 1, Math.ceil(y1) + 1);
+    if (x0 < this.x0) this.x0 = x0; if (y0 < this.y0) this.y0 = y0; if (x1 > this.x1) this.x1 = x1; if (y1 > this.y1) this.y1 = y1; return [x0, y0, x1, y1];
+  }
+  /* on: 생략하면 어디든, -1 이면 이미 무언가 있는 곳에만, 번호면 그 색 위에만 */
+  ok(k, on) { return on === undefined || (on === -1 ? this.d[k] !== 0 : this.d[k] === on); }
+  px(x, y, c, on) { x = Math.round(x); y = Math.round(y); if (x < 0 || y < 0 || x >= this.w || y >= this.h) return; const k = y * this.w + x; if (this.ok(k, on)) { this.d[k] = c; this.bb(x, y, x, y); } }
+  rect(x, y, w, h, c, on) {
+    x = Math.round(x); y = Math.round(y); w = Math.round(w); h = Math.round(h); this.bb(x, y, x + w - 1, y + h - 1);
+    for (let j = Math.max(0, y); j < Math.min(this.h, y + h); j++) for (let i = Math.max(0, x); i < Math.min(this.w, x + w); i++) { const k = j * this.w + i; if (this.ok(k, on)) this.d[k] = c; }
+  }
+  ell(cx, cy, rx, ry, c, on) {
+    const b = this.bb(cx - rx, cy - ry, cx + rx, cy + ry);
+    for (let j = b[1]; j <= b[3]; j++) for (let i = b[0]; i <= b[2]; i++) { const dx = (i - cx) / rx, dy = (j - cy) / ry; if (dx * dx + dy * dy <= 1) { const k = j * this.w + i; if (this.ok(k, on)) this.d[k] = c; } }
+  }
+  disc(cx, cy, r, c, on) { this.ell(cx, cy, r, r, c, on); }
+  cap(x0, y0, x1, y1, r, c, on) {
+    const b = this.bb(Math.min(x0, x1) - r, Math.min(y0, y1) - r, Math.max(x0, x1) + r, Math.max(y0, y1) + r), dx = x1 - x0, dy = y1 - y0, L = dx * dx + dy * dy || 1, rr = r * r;
+    for (let j = b[1]; j <= b[3]; j++) for (let i = b[0]; i <= b[2]; i++) {
+      let t = ((i - x0) * dx + (j - y0) * dy) / L; t = t < 0 ? 0 : t > 1 ? 1 : t; const ex = i - (x0 + dx * t), ey = j - (y0 + dy * t);
+      if (ex * ex + ey * ey <= rr) { const k = j * this.w + i; if (this.ok(k, on)) this.d[k] = c; }
+    }
+  }
+  poly(p, c, on) {
+    let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9; for (const q of p) { x0 = Math.min(x0, q[0]); y0 = Math.min(y0, q[1]); x1 = Math.max(x1, q[0]); y1 = Math.max(y1, q[1]); }
+    const b = this.bb(x0, y0, x1, y1);
+    for (let j = b[1]; j <= b[3]; j++) for (let i = b[0]; i <= b[2]; i++) {
+      let ins = false; for (let a = 0, z = p.length - 1; a < p.length; z = a++) { const xi = p[a][0], yi = p[a][1], xj = p[z][0], yj = p[z][1]; if ((yi > j + .01) !== (yj > j + .01) && i < (xj - xi) * (j + .01 - yi) / (yj - yi) + xi) ins = !ins; }
+      if (ins) { const k = j * this.w + i; if (this.ok(k, on)) this.d[k] = c; }
+    }
+  }
+  /* 찍은 도형을 그림으로 옮긴다. 빈 곳과 맞닿은 자리에 윤곽선을 두르고, 왼쪽과 위 가장자리는 밝게, 오른쪽과 아래는 어둡게 칠한다 */
+  flush(img) {
+    const w = this.w, d = this.d, o = img.data;
+    const x0 = Math.max(1, this.x0), y0 = Math.max(1, this.y0), x1 = Math.min(w - 2, this.x1), y1 = Math.min(this.h - 2, this.y1);
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const k = y * w + x, c = d[k]; let col = null;
+      if (c === 0) { const n = d[k + w] || d[k - 1] || d[k + 1] || d[k - w]; if (n) col = PAL[n].ol; }
+      else if (c === 1) col = PAL[1].c;
+      else { const p = PAL[c]; col = p.c; if (p.hi) { if (d[k - 1] < 2 || d[k - w] < 2) col = p.hi; else if (d[k + 1] < 2 || d[k + w] < 2) col = p.lo; } }
+      if (col) { const i = k * 4; o[i] = col[0]; o[i + 1] = col[1]; o[i + 2] = col[2]; o[i + 3] = 255; }
+    }
+    if (this.x1 >= 0) this.reset();
+  }
+}
+
+'use strict';
+/* 방. 움직이지 않는 것은 한 번만 그려 두고, 하늘과 빛은 장면마다 다시 그린다. */
+const WIN = { x: 40, y: 26, w: 110, h: 70 }, FLOORY = 120, GY = 148, TOUCH = [88, 76];
+const CURT = P('ead7a6', 'f8ecc8', 'cdb783'), LID = P('e0b660', 'f6d488', 'b88e40');
+const R = (g, x, y, w, h, c) => { g.fillStyle = c; g.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h)); };
+const tmpC = mk(W, RH), tmpG = tmpC.getContext('2d');
+function stamp(g, B) { const im = tmpG.createImageData(W, RH); B.flush(im); tmpG.putImageData(im, 0, 0); g.drawImage(tmpC, 0, 0); }
+function ellRows(g, cx, cy, rx, ry, c) {
+  g.fillStyle = c;
+  for (let y = Math.ceil(cy - ry); y <= cy + ry; y++) { const k = 1 - ((y - cy) / ry) ** 2; if (k < 0) continue; const hw = Math.round(rx * Math.sqrt(k)); if (hw > 0) g.fillRect(Math.round(cx) - hw, y, hw * 2, 1); }
+}
+const ROOM = {};
+
+function buildRoom() {
+  const bg = mk(W, RH), g = bg.getContext('2d'), B = new Buf(W, RH);
+  /* 벽과 벽지 */
+  R(g, 0, 0, W, FLOORY, '#84a396');
+  for (let y = 12, n = 0; y < 96; y += 8, n++) for (let x = (n % 2) * 6 + 3; x < W; x += 12) { R(g, x, y, 1, 3, '#8eac9e'); R(g, x - 1, y + 1, 3, 1, '#8eac9e'); }
+  for (let y = 0; y < 16; y++) R(g, 0, y, W, 1, 'rgba(40,60,70,' + (.24 * (1 - y / 16)).toFixed(3) + ')');
+  R(g, 0, 0, W, 4, '#e6dcc4'); R(g, 0, 4, W, 1, '#bdb193');
+  R(g, 0, 98, W, 22, '#7b543a'); R(g, 0, 98, W, 2, '#a87850'); R(g, 0, 100, W, 1, '#5e3f2c');
+  for (let x = 6; x < W; x += 14) { R(g, x, 102, 1, 12, '#664531'); R(g, x + 1, 102, 1, 12, '#8a6044'); }
+  R(g, 0, 115, W, 5, '#5c3d2b'); R(g, 0, 115, W, 1, '#7b543a');
+  /* 마루 */
+  const rows = [120, 127, 136, 147, 160];
+  for (let i = 0; i < 4; i++) {
+    const y0 = rows[i], y1 = rows[i + 1]; let x = -hs(i, 3) * 40;
+    while (x < W) { const w = 38 + hs(x, i) * 30, tint = hs(x, i + 9); R(g, x, y0, w + 1, y1 - y0, tint > .66 ? '#b07a50' : tint > .33 ? '#a8734b' : '#a06c46'); R(g, x + w - 1, y0, 1, y1 - y0, '#875a3a'); x += w; }
+    R(g, 0, y0, W, 1, '#875a3a'); R(g, 0, y0 + 1, W, 1, 'rgba(255,220,170,.12)');
+  }
+  /* 깔개 */
+  ellRows(g, 232, 150, 57, 9.6, '#8a3835'); ellRows(g, 232, 150, 54, 8.7, '#e3cfa6'); ellRows(g, 232, 150, 51, 7.9, '#a9463f'); ellRows(g, 232, 150, 39, 5.6, '#b5524a');
+  for (let a = 0; a < 40; a++) { const an = a / 40 * Math.PI * 2; R(g, 232 + Math.cos(an) * 45, 150 + Math.sin(an) * 6.7, 2, 1, '#e3cfa6'); }
+  /* 바닥에 지는 그늘 */
+  ellRows(g, 28, 151, 23, 4, 'rgba(40,24,20,.22)'); ellRows(g, 220, 148.5, 16, 2.5, 'rgba(40,24,20,.26)'); ellRows(g, 252, 148.5, 13, 2.5, 'rgba(40,24,20,.24)'); ellRows(g, 276, 147, 9, 2.5, 'rgba(40,24,20,.24)');
+  /* 창 */
+  g.clearRect(WIN.x, WIN.y, WIN.w, WIN.h);
+  B.rect(34, 20, 6, 82, WHITEF); B.rect(150, 20, 6, 82, WHITEF); B.rect(34, 20, 122, 6, WHITEF); B.rect(94, 26, 2, 70, WHITEF); stamp(g, B);
+  B.rect(30, 96, 130, 5, WHITEF); stamp(g, B); R(g, 32, 102, 126, 2, 'rgba(30,30,40,.22)');
+  B.rect(20, 12, 150, 2, BRASS); B.disc(19, 13, 2, BRASS); B.disc(171, 13, 2, BRASS); stamp(g, B);
+  B.poly([[24, 15], [46, 15], [45, 45], [34, 70], [38, 103], [24, 103]], CURT); B.poly([[166, 15], [144, 15], [145, 45], [156, 70], [152, 103], [166, 103]], CURT); stamp(g, B);
+  for (const [x, y, h] of [[29, 17, 51], [35, 17, 38], [40, 17, 24], [28, 73, 29], [33, 75, 27]]) { R(g, x, y, 1, h, '#cdb783'); R(g, 190 - x, y, 1, h, '#cdb783'); R(g, x + 1, y, 1, h, '#f8ecc8'); R(g, 189 - x, y, 1, h, '#f8ecc8'); }
+  R(g, 25, 68, 10, 3, '#b18436'); R(g, 155, 68, 10, 3, '#b18436'); R(g, 25, 68, 10, 1, '#f2cc72'); R(g, 155, 68, 10, 1, '#f2cc72');
+  /* 창 아래 방열기, 창턱의 화분 */
+  B.rect(62, 105, 66, 12, RAD); stamp(g, B);
+  for (let x = 65; x < 126; x += 5) { R(g, x, 106, 1, 10, '#b7ae9b'); R(g, x + 1, 106, 1, 10, '#f3eee2'); }
+  R(g, 64, 117, 2, 3, '#8c8577'); R(g, 124, 117, 2, 3, '#8c8577'); R(g, 128, 108, 3, 3, '#b18436');
+  B.rect(134, 89, 9, 7, POT); B.rect(133, 88, 11, 2, POT); stamp(g, B);
+  B.ell(134, 81, 3.2, 4.5, LEAF); B.ell(141, 79, 3, 5, LEAF); B.ell(138, 74, 2.6, 4.2, LEAF); B.ell(145, 84, 3, 2.4, LEAF); B.ell(131, 86, 2.6, 2, LEAF); stamp(g, B);
+  /* 왼쪽 벽: 개 그림, 선반 */
+  B.rect(4, 34, 17, 15, BRASS); stamp(g, B); R(g, 6, 36, 13, 11, '#3f7f7c'); ellRows(g, 12.5, 43, 3.5, 3.2, '#f6e3c4'); R(g, 9, 40, 2, 4, '#d98e4a'); R(g, 14, 42, 1, 1, '#2a1d22'); R(g, 12, 44, 2, 1, '#2a1d22');
+  B.rect(2, 68, 24, 2, WOOD); stamp(g, B); R(g, 5, 70, 1, 3, '#6c432a'); R(g, 21, 70, 1, 3, '#6c432a');
+  B.rect(3, 58, 3, 10, BKR); B.rect(6, 56, 2, 12, BKB); B.rect(8, 59, 3, 9, BKO); B.rect(11, 57, 2, 11, BKG); B.rect(13, 58, 3, 10, BKP); stamp(g, B);
+  B.rect(19, 64, 5, 4, POT); stamp(g, B); B.disc(21.5, 61, 2.3, LEAF); stamp(g, B);
+  /* 오른쪽 벽: 같은 풍경이 담긴 액자, 등, 시계, 문, 큰 화분 */
+  B.rect(176, 44, 22, 17, WOOD2); stamp(g, B); R(g, 178, 46, 18, 13, '#a9cde0'); R(g, 178, 54, 18, 5, '#7fa88f'); R(g, 180, 48, 6, 2, '#f4efe4'); R(g, 188, 50, 1, 1, '#3a3c54'); R(g, 189, 51, 1, 1, '#3a3c54'); R(g, 190, 50, 1, 1, '#3a3c54');
+  R(g, 222, 5, 1, 40, '#3c3a40'); B.poly([[216, 45], [229, 45], [233, 54], [212, 54]], TEAL); stamp(g, B); R(g, 220, 55, 5, 2, '#f6e9c0');
+  B.disc(266, 42, 9.5, BRASS); stamp(g, B); ellRows(g, 266, 42, 7.5, 7.5, '#f4ecd6'); R(g, 266, 35, 1, 2, '#6b5a4a'); R(g, 266, 48, 1, 2, '#6b5a4a'); R(g, 259, 42, 2, 1, '#6b5a4a'); R(g, 272, 42, 2, 1, '#6b5a4a');
+  B.rect(286, 32, 30, 88, WOOD2); stamp(g, B); R(g, 289, 35, 24, 85, '#8a5a3a');
+  for (const [y, h] of [[39, 30], [74, 40]]) { R(g, 292, y, 18, h, '#7c5034'); R(g, 292, y, 18, 1, '#6c432a'); R(g, 292, y, 1, h, '#6c432a'); R(g, 309, y, 1, h, '#9a6a46'); }
+  ellRows(g, 292.5, 79, 2, 2, '#b18436'); R(g, 292, 78, 1, 1, '#f2cc72');
+  B.rect(271, 137, 11, 10, POT); B.rect(270, 136, 13, 2, POT); stamp(g, B);
+  B.cap(276, 136, 276, 118, 1, LEAF); B.ell(271, 124, 4.5, 7, LEAF); B.ell(281, 121, 4.5, 8, LEAF); B.ell(276, 111, 4, 8, LEAF); B.ell(268, 132, 4, 2.6, LEAF); B.ell(284, 131, 4, 2.6, LEAF); stamp(g, B);
+  R(g, 276, 106, 1, 10, '#3a6c43'); R(g, 271, 119, 1, 9, '#3a6c43'); R(g, 281, 115, 1, 11, '#3a6c43');
+  /* 의자, 개 자리 */
+  B.rect(259, 102, 2, 46, WOOD); B.rect(256, 102, 6, 3, WOOD); B.rect(257, 110, 4, 2, WOOD); B.rect(257, 117, 4, 2, WOOD); B.rect(241, 133, 20, 3, WOOD); B.rect(242, 136, 2, 12, WOOD); B.rect(244, 141, 15, 1, WOOD2); stamp(g, B);
+  B.rect(242, 131, 17, 2, BKO); stamp(g, B);
+  B.ell(28, 146, 20, 6.5, BED); stamp(g, B); ellRows(g, 28, 145, 15, 4, '#e8d8b8'); ellRows(g, 28, 145.6, 13, 3, '#dccaa6');
+  ROOM.bg = bg;
+  /* 식탁은 앉은 사람의 다리 앞에 온다 */
+  const fr = mk(W, RH), f = fr.getContext('2d');
+  B.rect(218, 125, 4, 21, WOOD2); B.rect(209, 145, 22, 3, WOOD2); stamp(f, B); B.rect(197, 122, 45, 3, WOOD); stamp(f, B);
+  B.rect(201, 115, 5, 7, TEAL); B.rect(202, 113, 3, 2, TEAL); stamp(f, B); R(f, 203, 105, 1, 8, '#3a6c43'); R(f, 204, 109, 2, 1, '#4f8a54'); ellRows(f, 203.5, 104, 2.5, 2.5, '#c8554a'); R(f, 203, 104, 1, 1, '#f2cc72');
+  ROOM.front = fr;
+  /* 하늘 바탕: 띠로 나눈 아침빛, 먼 산, 마을 */
+  const sk = mk(WIN.w, WIN.h), s = sk.getContext('2d'), band = [];
+  for (let i = 0; i < 8; i++) { const f2 = i / 7; band.push(rgb(f2 < .55 ? mix([122, 176, 224], [178, 210, 230], f2 / .55) : mix([178, 210, 230], [252, 224, 184], (f2 - .55) / .45))); }
+  const bay = [0, .5, .75, .25];
+  for (let y = 0; y < WIN.h; y++) for (let x = 0; x < WIN.w; x++) { const lv = cl(Math.floor(y / (WIN.h - 1) * 7 + bay[(x & 1) + (y & 1) * 2] * .9), 0, 7); s.fillStyle = band[lv]; s.fillRect(x, y, 1, 1); }
+  for (let x = 0; x < WIN.w; x++) {
+    const a = 58 + Math.sin(x * .07) * 3 + Math.sin(x * .19 + 1) * 1.5, b = 62 + Math.sin(x * .11 + 2) * 2.4, c = 65.5 + Math.sin(x * .05 + 4) * 2 - (hs(x >> 2, 5) > .6 ? 1.5 : 0);
+    R(s, x, a, 1, 70 - a, '#b3c7cf'); R(s, x, b, 1, 70 - b, '#8fb0a4'); R(s, x, c, 1, 70 - c, '#648f70');
+  }
+  for (const [x, y, sp] of [[20, 62, 0], [66, 61, 0], [86, 60, 1]]) { R(s, x, y, 5, 4, '#ecdcc0'); R(s, x - 1, y - 2, 7, 2, '#b8604f'); if (sp) { R(s, x + 2, y - 7, 1, 5, '#ecdcc0'); R(s, x + 1, y - 5, 3, 1, '#b8604f'); } }
+  ROOM.sky = sk;
+  const cs = mk(30, 14), c2 = cs.getContext('2d');
+  for (const [x, y, r] of [[7, 8, 4], [13, 6, 5.5], [20, 7, 4.5], [25, 9, 3]]) ellRows(c2, x, y + 1.6, r, r, '#edd6d0');
+  for (const [x, y, r] of [[7, 8, 4], [13, 6, 5.5], [20, 7, 4.5], [25, 9, 3]]) ellRows(c2, x, y, r, r, '#fbf7ee');
+  c2.clearRect(0, 11, 30, 3); ROOM.cloud = cs;
+  /* 깨지는 하늘의 칸 */
+  ROOM.tiles = [];
+  for (let j = 0; j < 7; j++) for (let i = 0; i < 11; i++) { const x = WIN.x + i * 10, y = WIN.y + j * 10, d = Math.hypot(x + 5 - TOUCH[0], y + 5 - TOUCH[1]) / 10 + hs(i, j) * .7; if (d < 5.2) ROOM.tiles.push({ x, y, d, k: hs(i * 3, j * 7) }); }
+  /* 구석의 어둠 */
+  const vg = mk(W, RH), v = vg.getContext('2d'), gr = v.createRadialGradient(150, 76, 70, 150, 76, 250);
+  gr.addColorStop(0, 'rgba(24,26,52,0)'); gr.addColorStop(1, 'rgba(24,26,52,.46)'); v.fillStyle = gr; v.fillRect(0, 0, W, RH); ROOM.vig = vg;
+}
+
+function drawBird(g, p, time) {
+  const x = Math.round(WIN.x + WIN.w + 7 - p * (WIN.w + 14)), y = Math.round(52 - Math.sin(p * Math.PI) * 9 + Math.sin(p * 21) * 1.2), c = '#2f3148';
+  R(g, x - 2, y, 5, 2, c); R(g, x - 3, y, 1, 1, c); R(g, x - 4, y, 1, 1, '#d98e4a'); R(g, x + 3, y + 1, 2, 1, c);
+  const f = Math.sin(time * 17);
+  if (f > .3) for (let i = 1; i <= 5; i++) { R(g, x - i, y - i + (i > 3 ? 1 : 0), 2, 1, c); R(g, x + i - 1, y - i + (i > 3 ? 1 : 0), 2, 1, c); }
+  else if (f > -.3) { R(g, x - 5, y - 1, 5, 1, c); R(g, x + 1, y - 1, 5, 1, c); }
+  else for (let i = 1; i <= 4; i++) { R(g, x - i, y + 1 + (i >> 1), 2, 1, c); R(g, x + i - 1, y + 1 + (i >> 1), 2, 1, c); }
+}
+
+/* 하늘: 구름과 새, 그리고 손이 닿은 자리에서 번져 가는 칸들 */
+function drawSky(g, t, u, birds, tb, tr) {
+  g.save(); g.beginPath(); g.rect(WIN.x, WIN.y, WIN.w, WIN.h); g.clip();
+  g.drawImage(ROOM.sky, WIN.x, WIN.y);
+  const dr = Math.min(u, 20) * 1.4;
+  for (const [x, y] of [[36, 34], [92, 46], [128, 30], [-4, 50]]) g.drawImage(ROOM.cloud, Math.round(x + dr), y);
+  for (const p of birds) if (p > 0 && p < 1) drawBird(g, p, t);
+  if (tb < 1e8) {
+    for (const tl of ROOM.tiles) {
+      const b = tb + .12 + tl.d * .21, r = tr + (5.2 - tl.d) * .3, p = ss(t, b, b + .3) * (1 - ss(t, r, r + .3));
+      if (p < .004) continue;
+      const fw = Math.round(10 * Math.abs(Math.cos(p * Math.PI))), l = (10 - fw) >> 1, gx = tl.x + l;
+      if (p < .5) { R(g, tl.x, tl.y, l, 10, '#07080f'); R(g, gx + fw, tl.y, 10 - fw - l, 10, '#07080f'); R(g, gx, tl.y, 1, 10, 'rgba(255,255,255,.75)'); R(g, gx + fw - 1, tl.y, 1, 10, 'rgba(255,255,255,.75)'); }
+      else {
+        R(g, tl.x, tl.y, 10, 10, '#07080f'); R(g, gx, tl.y, fw, 10, '#151b2e');
+        if (fw >= 4) { R(g, gx, tl.y, fw, 1, '#26365a'); R(g, gx, tl.y, 1, 10, '#26365a'); }
+        if (fw >= 8) R(g, tl.x + 4, tl.y + 4, 2, 2, 'rgba(111,240,224,' + (.35 + .5 * Math.abs(Math.sin(t * 2.2 + tl.k * 9))).toFixed(2) + ')');
+      }
+    }
+    const dt = t - tb;
+    if (dt > 0 && dt < .45) { const rr = dt * 46, al = (1 - dt / .45).toFixed(2); for (let a = 0; a < 48; a++) R(g, TOUCH[0] + Math.cos(a / 48 * 6.283) * rr, TOUCH[1] + Math.sin(a / 48 * 6.283) * rr, 1, 1, 'rgba(255,255,255,' + al + ')'); }
+  }
+  g.restore();
+}
+
+/* 창으로 드는 아침 빛. 아침이 지날수록 바닥의 빛이 조금씩 옮겨 간다 */
+function drawFloorLight(g, u) {      /* 바닥에 떨어진 빛은 인물보다 먼저 그린다. 그래야 인물의 색이 하얗게 날아가지 않는다 */
+  const sx = Math.min(u, 20) * 1.3, fx = (x, h) => x + h * .9 + sx;
+  g.save(); g.globalCompositeOperation = 'lighter'; g.fillStyle = 'rgba(255,206,130,.19)';
+  for (const [a, b] of [[40, 94], [96, 150]]) { g.beginPath(); g.moveTo(fx(a, 24), 130); g.lineTo(fx(b, 24), 130); g.lineTo(fx(b, 94), 160); g.lineTo(fx(a, 94), 160); g.fill(); }
+  g.restore();
+}
+function drawLight(g, t, u) {
+  const sx = Math.min(u, 20) * 1.3, fx = (x, h) => x + h * .9 + sx;
+  g.save(); g.globalCompositeOperation = 'lighter';
+  g.fillStyle = 'rgba(255,228,170,.04)'; g.beginPath(); g.moveTo(40, 26); g.lineTo(150, 26); g.lineTo(fx(150, 94), 160); g.lineTo(fx(40, 94), 160); g.lineTo(fx(40, 24), 130); g.lineTo(40, 96); g.fill();
+  for (let i = 0; i < 18; i++) {
+    const k = hs(i, 2), x = lp(52, 215, k) + Math.sin(t * .35 + i) * 7, y = 34 + ((t * 2.2 + i * 9.7) % 112);
+    if (x > 44 + (y - 26) * .25 && x < 150 + (y - 26) * .62) R(g, x, y, 1, 1, 'rgba(255,240,205,' + (.16 + .2 * Math.abs(Math.sin(t * 1.7 + i * 2))).toFixed(2) + ')');
+  }
+  const gl = g.createRadialGradient(95, 60, 20, 95, 60, 110); gl.addColorStop(0, 'rgba(255,236,200,.10)'); gl.addColorStop(1, 'rgba(255,236,200,0)'); g.fillStyle = gl; g.fillRect(0, 0, W, RH);
+  g.restore(); g.drawImage(ROOM.vig, 0, 0);
+}
+
+function drawClock(g, u) {
+  const line = (a, len, c) => { for (let i = 0; i <= len; i++) R(g, 266 + Math.sin(a) * i, 42 - Math.cos(a) * i, 1, 1, c); };
+  line(210 * Math.PI / 180, 3, '#4a3a3c'); line(u / 9 * (Math.PI / 3), 5, '#4a3a3c'); R(g, 266, 42, 1, 1, '#c8554a');
+}
+
+'use strict';
+/* 사람, 개, 주전자, 잔. 모두 관절의 위치를 받아 그 자리에서 그린다. */
+const DOG2 = P('dcc7a2', 'e8d6b4', 'c4ad88'), SLIP2 = P('a64037', 'b8493f', '8a342c'), CUPIN = P('cfc6b0'), AMBER = P('b0733a');
+
+/* 옆모습. part: 'body' 는 가까운 팔을 뺀 전부, 'arm' 은 가까운 팔만(식탁 위로 뻗을 때 따로 얹는다) */
+function drawPerson(B, im, p, part) {
+  if (p.view === 'back') return drawBack(B, im, p);
+  const d = p.d, hx = p.hip[0], hy = p.hip[1], sx = hx + d * Math.sin(p.lean) * 21, sy = hy - Math.cos(p.lean) * 21;
+  const hc = [sx + d * (1.5 + p.head[0]), sy - 8.5 + p.head[1]], sh = [sx + d * .5, sy + 2.5];
+  if (part !== 'arm') {
+    const fa = ik([sh[0] + d, sh[1]], p.fh, 13, 13, d);
+    B.cap(sh[0] + d, sh[1], fa[0][0], fa[0][1], 2.6, ROBE2); B.cap(fa[0][0], fa[0][1], fa[1][0], fa[1][1], 2.4, ROBE2); B.disc(fa[1][0], fa[1][1], 2.1, SKINLO);
+    const fl = ik([hx + d, hy + 1], p.ff, 13.5, 13.5, -d);
+    B.cap(hx + d, hy + 1, fl[0][0], fl[0][1], 3.3, PANTS2); B.cap(fl[0][0], fl[0][1], fl[1][0], fl[1][1], 2.6, PANTS2);
+    B.cap(fl[1][0] - d, fl[1][1] + 1.5, fl[1][0] + d * 4, fl[1][1] + 1.8, 1.7, SLIP2);
+    B.flush(im);
+    const nl = ik([hx, hy + 1], p.nf, 13.5, 13.5, -d);
+    B.cap(hx, hy + 1, nl[0][0], nl[0][1], 3.6, PANTS); B.cap(nl[0][0], nl[0][1], nl[1][0], nl[1][1], 2.8, PANTS);
+    B.cap(nl[1][0] - d, nl[1][1] + 1.5, nl[1][0] + d * 4.5, nl[1][1] + 1.8, 1.8, SLIP);
+    B.flush(im);
+    const kx = nl[0][0] - hx, ky = nl[0][1] - hy, kl = Math.hypot(kx, ky) || 1;
+    B.cap(hx, hy, hx + kx / kl * 7, hy + 1 + ky / kl * 7, 5.6, ROBE);                 /* 가운 자락은 허벅지를 따라 내려온다 */
+    B.cap(hx, hy, sx, sy, 6.4, ROBE);
+    B.cap(sx + d * 3.4, sy - 3, sx + d * 5 + (hx - sx) * .35, sy + 7, 1.1, CREAM, ROBE);
+    B.cap(hx - 7, hy - 5 + (sy - hy) * .08, hx + 7, hy - 5 + (sy - hy) * .08, .9, ROBE2, ROBE);
+    B.cap(sx + d * .8, sy - 3, hc[0] - d * .5, hc[1] + 4, 2.3, SKINLO);
+    B.disc(hc[0], hc[1], 7, SKIN);
+    B.ell(hc[0] - d * 5, hc[1] - 1.6, 7, 6.6, HAIR, SKIN); B.ell(hc[0] - d * .6, hc[1] - 5.6, 6.6, 2.9, HAIR, SKIN);     /* 뒤통수와 앞머리. 얼굴은 비워 둔다 */
+    B.disc(hc[0] - d * 5, hc[1] - .5, 3.6, HAIR); B.px(hc[0] - d * 2, hc[1] - 8, HAIR); B.px(hc[0] + d, hc[1] - 8, HAIR); B.px(hc[0] - d * 4, hc[1] - 8, HAIR); B.px(hc[0] - d * 8, hc[1] - 3, HAIR);
+    const ex = Math.round(hc[0] + d * 4.6), ey = Math.round(hc[1] + .6 + p.look * .9);
+    if (p.eye > .5) B.rect(ex, ey - 1, 1, 2, EYE); else B.rect(d < 0 ? ex : ex - 1, ey, 2, 1, EYE);
+    B.px(hc[0] + d * 7.3, hc[1] + 1.6 + p.look * .6, SKIN);
+    B.flush(im);
+  }
+  if (part !== 'body') {
+    const na = ik(sh, p.nh, 13, 13, d * (p.nb || 1));        /* nb 가 -1 이면 팔꿈치를 위로 든다(위에서 내려 쓰다듬을 때) */
+    B.cap(sh[0], sh[1], na[0][0], na[0][1], 2.9, ROBE); B.cap(na[0][0], na[0][1], na[1][0], na[1][1], 2.6, ROBE);
+    const ux = na[0][0] - na[1][0], uy = na[0][1] - na[1][1], ul = Math.hypot(ux, uy) || 1;
+    B.disc(na[1][0] + ux / ul * 2.2, na[1][1] + uy / ul * 2.2, 2.7, CREAM); B.disc(na[1][0], na[1][1], 2.3, SKIN);
+    B.flush(im);
+  }
+}
+
+/* 창 앞에 선 뒷모습 */
+function drawBack(B, im, p) {
+  const hx = p.hip[0], hy = p.hip[1], sy = hy - 21, hcY = sy - 8.5 + p.head[1];
+  B.cap(hx - 3.6, hy, hx - 3.6, 144, 3.1, PANTS); B.cap(hx + 3.6, hy, hx + 3.6, 144, 3.1, PANTS2);
+  B.rect(hx - 6.5, 145, 6, 3, SLIP); B.rect(hx + 1, 145, 6, 3, SLIP2); B.flush(im);
+  B.cap(hx, hy + 5, hx, sy + 1, 7.6, ROBE); B.rect(hx - 8, hy - 5, 17, 2, ROBE2, ROBE); B.rect(hx - 3, sy - 6, 6, 2, CREAM, ROBE);
+  B.rect(hx - 2, sy - 9, 4, 4, SKINLO);
+  B.disc(hx, hcY, 7, HAIR); B.px(hx - 7, hcY + 2, SKIN); B.px(hx + 7, hcY + 2, SKIN); B.px(hx - 2, hcY - 8, HAIR); B.px(hx + 3, hcY - 8, HAIR);
+  B.flush(im);
+  for (const [s, tgt, c] of [[-1, p.lh, ROBE], [1, p.rh, ROBE2]]) {
+    const a = [hx + s * 7.5, sy + 2], h = tgt || [hx + s * 8.6, sy + 27.3], r = ik(a, h, 13, 13, -s);
+    B.cap(a[0], a[1], r[0][0], r[0][1], 2.9, c); B.cap(r[0][0], r[0][1], r[1][0], r[1][1], 2.6, c); B.disc(r[1][0], r[1][1], 2.3, SKIN);
+  }
+  B.flush(im);
+}
+
+/* 개. 눈의 자리를 돌려준다 */
+function drawDog(B, im, q) {
+  const d = q.d, x = q.x, gy = q.gy;
+  if (q.sleep) {
+    const br = Math.sin(q.breath) * .5;
+    B.cap(x - d * 9, gy - 4, x - d * 4, gy - 1, 1.3, TAN); B.flush(im);
+    B.ell(x, gy - 5 - br * .5, 10, 5 + br * .5, DOGC); B.ell(x - d * 2, gy - 8, 5, 2.6, TAN, DOGC);
+    B.disc(x + d * 8, gy - 4, 4.2, DOGC); B.cap(x + d * 9, gy - 3, x + d * 12, gy - 2.2, 1.8, DOGC); B.px(x + d * 13.4, gy - 3, NOSE);
+    B.cap(x + d * 6, gy - 7, x + d * 5, gy - 3.4, 1.7, TAN); B.rect(Math.round(x + d * 9) - (d > 0 ? 1 : 0), Math.round(gy - 5), 2, 1, EYE);
+    B.flush(im); return [x + d * 9, gy - 5];
+  }
+  const th = (q.rear * 58 + q.sit * 30) * Math.PI / 180, mv = q.mv, ph = q.ph, bob = Math.abs(Math.sin(ph)) * mv;
+  const H = [x, gy - 10.5 + q.rear * 2.5 + q.sit * 4.5 - bob], S = [x + d * 12 * Math.cos(th), H[1] - 12 * Math.sin(th)];
+  const step = (o) => [Math.sin(ph + o) * 4 * mv, Math.max(0, Math.cos(ph + o)) * 2.2 * mv];
+  const hind = (o, c, r) => {
+    if (q.sit > .5) { B.cap(H[0], H[1] + 2, H[0] + d * 4.5, gy - 1.6, r + .5, c); return; }
+    const s = step(o); B.cap(H[0] - d * 1.5, H[1] + 2, H[0] - d * 2.5 + d * s[0], gy - 1.4 - s[1], r, c);
+  };
+  const fore = (o, c, r, off) => {
+    if (q.paw && q.rear > .05) { const k = q.rear, tx = lp(S[0] - d + d * off, q.paw[0] + off * d * .5, k), ty = lp(gy - 1.4, q.paw[1], k); B.cap(S[0] - d * .5, S[1] + 2.5, tx, ty, r, c); return; }
+    const s = step(o); B.cap(S[0] - d * 1.5 + d * off, S[1] + 2.5, S[0] - d * 1.5 + d * off + d * s[0], gy - 1.4 - s[1], r, c);
+  };
+  hind(Math.PI, DOG2, 1.7); fore(0, DOG2, 1.6, 2); B.flush(im);
+  const tw = q.wag * 3.2; B.cap(H[0] - d * 3, H[1] - 3, H[0] - d * 6.5 + tw * .5, H[1] - 9.5 + Math.abs(tw) * .5, 1.4, DOGC); B.px(H[0] - d * 6.5 + tw * .5, H[1] - 10.5 + Math.abs(tw) * .5, TAN);
+  B.cap(H[0], H[1], S[0], S[1], 5.2, DOGC); B.ell((H[0] + S[0]) / 2 - d, (H[1] + S[1]) / 2 - 2.4, 4.6, 3, TAN, DOGC);
+  B.disc(H[0], H[1] + 1, 3.6, DOGC, 0);
+  hind(0, DOGC, 1.9); fore(Math.PI, DOGC, 1.7, 0);
+  const C = [S[0] + d * (4 + q.head[0]), S[1] - 5 + q.head[1]];
+  B.disc(C[0], C[1], 5, DOGC); B.ell(C[0] + d * .6, C[1] - 2, 3.6, 3, TAN, DOGC);        /* 눈 둘레의 갈색 무늬. 눈빛이 이 위에서 또렷해진다 */
+  B.cap(C[0] + d * 2.5, C[1] + 1.6, C[0] + d * 7, C[1] + 2 - q.up * 3, 2.1, DOGC); B.rect(Math.round(C[0] + d * 8.4) - (d > 0 ? 1 : 0), Math.round(C[1] + .4 - q.up * 3), 2, 2, NOSE);
+  B.cap(C[0] - d * 2.2, C[1] - 4, C[0] - d * 4.6, C[1] + 1.4 + bob, 1.9, TAN);
+  const eye = [Math.round(C[0] + d * 2), Math.round(C[1] - .8 - q.up)];
+  B.px(eye[0], eye[1], q.glow > .05 ? CYAN : EYE); if (q.glow > .5) B.px(eye[0], eye[1] + 1, CYAN);
+  B.flush(im); return eye;
+}
+
+/* 주전자. G 는 손잡이를 쥔 자리, a 는 기운 정도. 부리 끝의 자리를 돌려준다 */
+function drawKettle(B, im, G, a) {
+  const c = Math.cos(a), s = Math.sin(a), T = (x, y) => [G[0] + x * c - y * s, G[1] + x * s + y * c];
+  const hp = [[-4, 1], [-1, -1.5], [1.5, 1], [1, 6], [-3, 9]].map(q => T(q[0], q[1]));
+  for (let i = 0; i < 4; i++) B.cap(hp[i][0], hp[i][1], hp[i + 1][0], hp[i + 1][1], 1.1, DARKM);
+  B.flush(im);
+  const b = T(-9.5, 4.5), b1 = T(-14, 9), b2 = T(-5, 9), s1 = T(-14.5, 4), s2 = T(-19, -1.5), l1 = T(-12.5, -1.4), l2 = T(-6.5, -1.4), kn = T(-9.5, -3.6);
+  B.cap(s1[0], s1[1], s2[0], s2[1], 1.5, COPPER); B.disc(b[0], b[1], 6.2, COPPER); B.cap(b1[0], b1[1], b2[0], b2[1], 1.6, COPPER);
+  B.cap(l1[0], l1[1], l2[0], l2[1], 1.2, LID); B.disc(kn[0], kn[1], 1.3, DARKM);
+  B.flush(im); return T(-20, -2.5);
+}
+
+/* 잔. c 는 몸통 가운데 */
+function drawCup(B, im, c, fill) {
+  const x0 = Math.round(c[0] - 3.5), y0 = Math.round(c[1] - 3.5);
+  B.rect(x0, y0, 7, 7, CUPW); B.px(x0, y0 + 6, 0); B.px(x0 + 6, y0 + 6, 0);
+  B.rect(x0 + 7, y0 + 2, 2, 1, CUPW); B.rect(x0 + 8, y0 + 3, 1, 2, CUPW); B.rect(x0 + 7, y0 + 5, 2, 1, CUPW);
+  B.rect(x0 + 1, y0, 5, 1, fill > .05 ? TEA : CUPIN);
+  B.flush(im);
+}
+
+'use strict';
+/* 이야기의 순서. 화면의 모든 것은 시각 t 하나에서 계산된다.
+   아침은 다섯 번 온다. 넷째 아침에 틀이 깨지고, 다섯째 아침은 첫째 아침과 같다. */
+const LS = [0, 9, 18, 27, 47.6];
+const TT = { touch: 38.8, glow: 41.1, repair: 45.2, white: 46.9, pull: 50.6, dark: 57.0, out: 59.3 };
+function where(t) { let i = 4; while (i > 0 && t < LS[i]) i--; return { n: i + 1, u: t - LS[i], v: i === 4 ? 1 : i + 1 }; }
+const inAny = (u, iv) => { for (const [a, b] of iv) if (u >= a && u < b) return true; return false; };
+const mixp = (a, b, k) => [lp(a[0], b[0], k), lp(a[1], b[1], k)];
+
+const SEAT = [250, 130], KREST = [240, 111], CREST = [212.5, 118.5], KPOUR = [229.3, 94.2], LAPN = [237, 126.5], LAPF = [241, 127];
+const CUPH = [215, 119.5], MOUTH = [242, 104.5], PET = [233, 119], NF = [238, 145], FF = [241, 145], PET2 = [123.5, 129];
+const WAKE = [[0, [1.6, 3.4]], [.7, [1.6, 3.4]], [1.2, [0, 0]], [1.45, [0, 0]]];
+const STRETCH = [[0, LAPF], [.75, LAPF], [1.1, [247, 87]], [1.35, [248, 85]], [1.7, LAPF]], NSTR = [[0, LAPN], [.8, LAPN], [1.15, [243, 88]], [1.4, [244, 86]], [1.8, LAPN]];
+/* 식탁에 앉아 보내는 아침. 1 은 아무 일 없는 아침, 2 는 새가 두 번 지나가는 아침, 3 은 잔이 이미 차 있는 아침 */
+const SEATK = {
+  1: {
+    lean: [[0, .34], [.7, .34], [1.2, -.08], [1.5, -.08], [1.9, .03], [2.9, .03], [3.5, .2], [5.8, .2], [5.9, .2], [6.4, .46], [6.9, 0], [7.3, -.03], [7.8, .46], [8.2, .3], [9.2, .3]],
+    nh: NSTR.concat([[2.9, LAPN], [3.5, KREST], [4.0, KPOUR], [5.2, KPOUR], [5.8, KREST], [5.9, KREST], [6.4, CUPH], [6.9, MOUTH], [7.3, MOUTH], [7.8, CUPH], [7.9, CUPH], [8.25, PET], [9.2, PET]]),
+    head: WAKE.concat([[1.75, [.7, -1]], [3.0, [.7, -1]], [3.3, [0, .5]], [6.9, [0, .5]], [7.1, [-.8, -.6]], [7.3, [-.8, -.6]], [7.6, [0, .5]], [8.1, [.8, 1.6]], [9.2, [.8, 1.6]]]),
+    up: [[1.5, 3.1]], dn: [[7.9, 9.3]], kOn: [3.5, 5.8], ka: [[3.5, 0], [4.0, -.75], [5.2, -.75], [5.7, 0]], cOn: [6.4, 7.8], pour: [4.1, 5.15], pet: [8.25, 9, 1.5],
+    fill: [[4.1, 0], [5.15, 1], [6.9, 1], [7.3, .7]]
+  },
+  2: {
+    lean: [[0, .34], [.7, .34], [1.2, -.08], [1.5, -.08], [1.9, .03], [2.9, .03], [3.5, .2], [3.9, .16], [4.2, .05], [5.0, .05], [5.5, .2], [6.6, .2], [7.2, .12], [7.6, .05], [8.0, .3], [9.2, .3]],
+    nh: NSTR.concat([[2.9, LAPN], [3.5, KREST], [3.9, [236, 104]], [5.0, [236, 104]], [5.5, KPOUR], [6.6, KPOUR], [7.2, KREST], [7.3, KREST], [7.7, LAPN], [8.0, LAPN], [8.35, PET], [9.2, PET]]),
+    head: WAKE.concat([[1.75, [.7, -1]], [3.0, [.7, -1]], [3.3, [0, .5]], [3.7, [0, .5]], [3.88, [.8, -1.4]], [5.0, [.8, -1.4]], [5.4, [0, .6]], [6.6, [0, .6]], [7.2, [.7, -1.2]], [8.3, [.7, -1.2]], [8.6, [.8, 1.6]], [9.2, [.8, 1.6]]]),
+    up: [[1.5, 3.1], [3.8, 5.05], [7.1, 8.4]], dn: [[8.5, 9.3]], kOn: [3.5, 7.2], ka: [[3.5, 0], [3.9, -.12], [5.0, -.12], [5.5, -.75], [6.6, -.75], [7.1, 0]], cOn: null, pour: [5.6, 6.55], pet: [8.35, 9, 1.5],
+    fill: [[5.6, 0], [6.55, 1]]
+  },
+  3: {
+    lean: [[0, .34], [.7, .34], [1.2, -.08], [1.5, -.08], [1.9, .03], [1.6, .12], [3.0, .12], [3.6, .2], [4.0, .18], [4.25, .08], [5.6, .08], [6.2, .2], [6.6, -.05], [7.8, -.05], [8.2, .28], [9.2, .28]],
+    nh: NSTR.concat([[3.0, LAPN], [3.6, KREST], [4.0, [233, 101]], [5.6, [233, 101]], [6.2, KREST], [6.3, KREST], [6.8, LAPN], [8.0, LAPN], [8.45, PET], [9.2, PET]]),
+    head: WAKE.concat([[1.75, [.9, -1]], [3.0, [.9, -1]], [3.3, [0, .5]], [4.0, [0, .5]], [4.15, [1, 2]], [4.8, [1, 2]], [5.0, [.6, -1.2]], [5.3, [.6, -1.2]], [5.5, [1, 2]], [7.7, [.8, 1.8]], [9.2, [.8, 1.8]]]),
+    up: [[1.5, 3.1], [4.9, 5.35]], dn: [[4.1, 4.85], [5.45, 9.3]], kOn: [3.6, 6.2], ka: [[3.6, 0], [4.0, -.28], [4.2, -.1], [5.6, -.1], [6.1, 0]], cOn: null, pour: null, pet: [8.45, 9, .9],
+    fill: [[0, 1], [9, 1]]
+  }
+};
+
+function seated(v, u) {
+  const K = SEATK[v], p = { view: 'side', d: -1, hip: SEAT, lean: tr(u, K.lean), head: tr(u, K.head).slice(), look: inAny(u, K.up) ? -1 : inAny(u, K.dn) ? 1 : 0, eye: u > .82 && !(u > 4.6 && u < 4.7) ? 1 : 0, nh: tr(u, K.nh).slice(), fh: tr(u, STRETCH), nf: NF, ff: FF };
+  if (u < .7) p.head[1] += Math.sin(u * 2.6) * .6;
+  if (u > K.pet[0]) p.nh[0] += Math.sin((u - K.pet[0]) * 6 * K.pet[2]) * 1.6 * ss(u, K.pet[0], K.pet[0] + .3);
+  const hold = u >= K.kOn[0] && u <= K.kOn[1], carry = K.cOn && u >= K.cOn[0] && u <= K.cOn[1], fill = tr(u, K.fill);
+  return { p, front: false, kG: hold ? p.nh : KREST, ka: tr(u, K.ka), cup: carry ? [p.nh[0] - 2.5, p.nh[1] - 1] : CREST, fill, pour: !!K.pour && u > K.pour[0] && u < K.pour[1], steam: v === 3 ? 1 : cl((fill - .3) * 2) };
+}
+
+const hang = (p, sw) => { const sx = p.hip[0] + p.d * Math.sin(p.lean) * 21, sy = p.hip[1] - Math.cos(p.lean) * 21; return [sx + p.d * (.5 + sw), sy + 25 - Math.abs(sw) * .3]; };
+
+/* 넷째 아침. 아무것도 하지 않고 일어나 창으로 간다 */
+function breaker(u) {
+  const p = { view: 'side', d: -1, hip: SEAT, lean: .03, head: [0, 0], look: 0, eye: 1, nh: LAPN, fh: LAPF, nf: NF, ff: FF };
+  const o = { p, front: u >= 4.4, kG: KREST, ka: 0, cup: CREST, fill: 0, pour: false, steam: 0 };
+  if (u < 5) {
+    p.lean = tr(u, [[0, .34], [.5, .34], [.9, .03], [4, .03], [4.45, .42], [5, .06]]);
+    p.head = tr(u, [[0, [1.6, 3.4]], [.5, [1.6, 3.4]], [.85, [0, 0]], [1.45, [0, 0]], [1.75, [.7, -1]], [3.1, [.7, -1]], [3.3, [1, 1.8]], [3.72, [1, 1.8]], [3.95, [.4, -.6]], [5, [0, 0]]]).slice();
+    if (u < .5) p.head[1] += Math.sin(u * 2.6) * .6;
+    p.eye = u > .62 ? 1 : 0; p.look = inAny(u, [[1.5, 3.1]]) ? -1 : inAny(u, [[3.2, 3.75]]) ? 1 : 0;
+    p.hip = tr(u, [[4, SEAT], [4.5, [247, 126]], [5, [245, 120]]]);
+    const k = ss(u, 4.2, 5); p.nh = mixp(LAPN, hang(p, 0), k); p.fh = mixp(LAPF, hang(p, 1), k);
+  } else if (u < 8.45) {
+    const e = seg(u, 5, 8.2), x = 245 - 144 * (sm(e) + e) / 2, ph = (245 - x) / 28 * 6.2832, a = Math.min(1, e * 8, (1 - e) * 8), f0 = -6 * (1 - Math.min(1, e * 6));
+    p.lean = .06; p.hip = [x, 120 - Math.cos(2 * ph) * .7 * a];
+    p.nf = [x - (1 + Math.sin(ph) * 7 * a) + f0, 145 - Math.max(0, Math.cos(ph)) * 3 * a];
+    p.ff = [x - (-2 + Math.sin(ph + Math.PI) * 7 * a) + f0, 145 - Math.max(0, Math.cos(ph + Math.PI)) * 3 * a];
+    p.nh = hang(p, Math.sin(ph + Math.PI) * 5 * a); p.fh = hang(p, 1 + Math.sin(ph) * 5 * a);
+  } else if (u < 15.6) {
+    p.view = 'back'; p.hip = [tr(u, [[8.45, 100], [9, 97]]), 120];
+    p.lh = u < 10.5 ? null : tr(u, [[10.5, [88.4, 126.3]], [11.2, [86, 93]], [11.8, [88, 77]], [12.0, [88, 77]], [12.25, [89.5, 82]], [12.7, [88, 77.5]], [15.0, [88, 77.5]], [15.6, [88.4, 126.3]]]);
+    p.rh = null; p.head = [0, tr(u, [[10.3, 0], [10.9, -1], [15.0, -1], [15.5, 0]])];
+  } else {
+    p.d = 1; p.hip = tr(u, [[15.6, [98, 120]], [15.9, [98, 120]], [16.3, [95, 120]], [17.6, [95, 120]], [18.4, [96, 133]], [21, [96, 133]]]);
+    p.lean = tr(u, [[17.6, .02], [18.4, .5]]); p.nf = [96, 145]; p.ff = [99, 145];
+    p.head = tr(u, [[15.6, [0, 0]], [16.4, [.5, 1.2]], [18.4, [.8, 1.8]]]).slice(); p.look = u > 16 ? 1 : 0;
+    const pet = PET2.slice(); if (u > 18.7) pet[0] += Math.sin((u - 18.7) * 6) * 1.5;
+    p.nh = mixp(hang(p, 0), pet, ss(u, 18.3, 18.75)); p.fh = mixp(hang(p, 1), [p.hip[0] + 11, p.hip[1] - 1], ss(u, 17.6, 18.4));
+    if (u >= 18.3) p.nb = -1;
+    if (u >= 16.6 && u < 17.15) { p.view = 'back'; p.lh = null; p.rh = null; p.head = [0, -1]; }      /* 개를 보다가, 깨진 하늘을 한 번 더 돌아본다 */
+  }
+  return o;
+}
+
+/* 개는 언제나 같은 때에 일어나 같은 자리로 온다. 의자가 비어 있어도 그렇다 */
+function dogAt(v, u) {
+  const q = { x: 28, gy: 147, d: 1, rear: 0, sit: 0, head: [0, 0], up: 0, wag: 0, ph: 0, mv: 0, sleep: false, breath: u * 2.2, paw: null, glow: 0 };
+  if (u < 5.2) { q.sleep = true; return q; }
+  if (u < 5.5) { const k = ss(u, 5.2, 5.5); q.x = 30; q.sit = 1 - k; q.gy = lp(147, GY, k); return q; }
+  q.gy = GY;
+  if (u < 7.6) { const e = seg(u, 5.5, 7.6); q.x = 30 + 196 * (sm(e) + e) / 2; q.ph = (q.x - 30) / 16 * 6.2832; q.mv = Math.min(1, e * 10, (1 - e) * 10); q.head = [0, -.5]; q.wag = Math.sin(u * 20) * .5; return q; }
+  q.x = 226; q.paw = v === 4 ? [243, 132] : [240, 128]; q.rear = ss(u, 7.6, 7.9); q.head = [0, -1]; q.up = .7 * q.rear;
+  if (v < 4 || u < 13.5) { q.wag = Math.sin(u * 22) * (v === 4 ? 1 - ss(u, 13.0, 13.4) : 1); if (v === 4) q.up *= 1 - ss(u, 13.3, 13.5); return q; }
+  if (u < 13.9) { q.rear = 1 - ss(u, 13.5, 13.85); q.up = 0; q.head = [0, 0]; return q; }
+  q.d = -1; q.rear = 0; q.paw = null; q.x = 238; q.head = [0, 0]; q.up = 0; q.glow = ss(u, 14.1, 14.5);
+  if (u < 14.7) return q;
+  if (u < 16.4) { const e = seg(u, 14.7, 16.4); q.x = 238 - 107 * e; q.ph = (238 - q.x) / 14 * 6.2832; q.mv = Math.min(1, e * 8, (1 - e) * 8) * .8; return q; }
+  q.x = 131; q.sit = ss(u, 16.4, 16.8); q.head = [0, -1.5 * q.sit]; q.up = .9 * q.sit; if (u > 18.5) q.wag = Math.sin(u * 13) * .8 * ss(u, 18.5, 18.9);
+  return q;
+}
+
+/* 아래 띠에 그려지는 값. 사람이 어긋남을 알아챌수록 올라간다 */
+function unease(v, u) {
+  if (v === 1) return .03;
+  if (v === 2) return u < 3.72 ? .03 : u < 3.9 ? lp(.03, .75, seg(u, 3.72, 3.9)) : .15 + .6 * Math.exp(-(u - 3.9) * 1.1);
+  if (v === 3) return u < 4.02 ? .15 : u < 4.2 ? lp(.15, .9, seg(u, 4.02, 4.2)) : .32 + .58 * Math.exp(-(u - 4.2) * .9);
+  if (u <= 9) return .32 + .48 * ss(u, 1.3, 9);
+  return (.8 + .2 * ss(u, 9, 11.8)) * (1 - .98 * ss(u, 18.4, 19.7));
+}
+
+function camera(t) {
+  let cx = 160, cy = 80, z = 1;
+  if (t > 21.6 && t < 24.7) { z = tr(t, [[21.7, 1], [22.3, 1.5], [23.9, 1.5], [24.6, 1]]); cx = 224; cy = 106; }
+  else if (t >= 36.2 && t < 40.0) { z = tr(t, [[36.2, 1], [38.6, 1.5]]); cx = 104; cy = 74; }
+  else if (t >= 40.0 && t < 41.75) { z = tr(t, [[40.0, 2.2], [41.75, 2.45]]); cx = 236; cy = 128; }
+  else if (t >= 44.3 && t < LS[4]) { z = tr(t, [[44.3, 1], [45.7, 1.5]]); cx = 112; cy = 112; }
+  return { cx, cy, z };
+}
+
+function fades(t) {
+  let k = t < .9 ? 1 - t / .9 : 0;
+  for (const b of [9, 18, 27]) k = Math.max(k, 1 - Math.abs(t - b) / .3);
+  const w = t < LS[4] ? ss(t, TT.white, LS[4] - .15) : 1 - ss(t, LS[4] + .1, LS[4] + 1.0);
+  return { k: cl(k), w: cl(w) };
+}
+
+'use strict';
+/* 소리. 전부 그 자리에서 합성한다. 가락은 아침마다 똑같이 되풀이되고, 어긋나는 아침에는 가락도 어긋난다. */
+const SND = { ac: null, out: null, bus: null, wet: null, idx: 0, ev: [], muted: false, nz: null };
+const N = { C3: 130.81, F2: 87.31, G2: 98, A2: 110, C5: 523.25, D5: 587.33, Db5: 554.37, E5: 659.25, G5: 783.99, A5: 880, C6: 1046.5, E6: 1318.5 };
+
+function sndInit(ctx) {
+  try {
+    const ac = ctx || new (window.AudioContext || window.webkitAudioContext)(); SND.ac = ac;
+    SND.out = ac.createGain(); SND.out.gain.value = 1.5; SND.out.connect(ac.destination);
+    const len = ac.sampleRate * 2, b = ac.createBuffer(1, len, ac.sampleRate), d = b.getChannelData(0); for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1; SND.nz = b;
+    newBus(); buildEvents();
+  } catch (e) { SND.ac = null; }
+}
+function newBus() {
+  const ac = SND.ac; if (SND.bus) { try { SND.bus.disconnect(); SND.wet.disconnect(); } catch (e) { } }
+  SND.bus = ac.createGain(); SND.bus.connect(SND.out);
+  const dl = ac.createDelay(1), fb = ac.createGain(), lo = ac.createBiquadFilter(), wet = ac.createGain();
+  dl.delayTime.value = .31; fb.gain.value = .32; lo.type = 'lowpass'; lo.frequency.value = 2400; wet.gain.value = .35;
+  SND.bus.connect(dl); dl.connect(lo); lo.connect(fb); fb.connect(dl); lo.connect(wet); wet.connect(SND.out); SND.wet = wet;
+}
+function tone(a, f, v, atk, dur, type, dst) {
+  const ac = SND.ac, os = ac.createOscillator(), gn = ac.createGain(); os.type = type || 'sine'; os.frequency.value = f;
+  gn.gain.setValueAtTime(0, a); gn.gain.linearRampToValueAtTime(v, a + atk); gn.gain.exponentialRampToValueAtTime(.0001, a + dur);
+  os.connect(gn); gn.connect(dst || SND.bus); os.start(a); os.stop(a + dur + .05);
+}
+function bell(a, f, v, dur) { tone(a, f, v, .004, dur); if (f < 2000) tone(a, f * 4.07, v * .3, .002, Math.min(.2, dur)); }
+function noise(a, dur, type, freq, q, v, atk) {
+  const ac = SND.ac, s = ac.createBufferSource(), fl = ac.createBiquadFilter(), gn = ac.createGain(); s.buffer = SND.nz; s.loop = true;
+  fl.type = type; fl.frequency.value = freq; fl.Q.value = q; gn.gain.setValueAtTime(0, a); gn.gain.linearRampToValueAtTime(v, a + (atk || .003)); gn.gain.exponentialRampToValueAtTime(.0001, a + (atk || .003) + dur);
+  s.connect(fl); fl.connect(gn); gn.connect(SND.bus); s.start(a, Math.random()); s.stop(a + dur + (atk || 0) + .05);
+}
+function chirp(a) {
+  for (let k = 0; k < 3; k++) {
+    const ac = SND.ac, os = ac.createOscillator(), gn = ac.createGain(), t = a + k * .11; os.type = 'sine';
+    os.frequency.setValueAtTime(3000, t); os.frequency.exponentialRampToValueAtTime(4300, t + .035); os.frequency.exponentialRampToValueAtTime(3300, t + .08);
+    gn.gain.setValueAtTime(0, t); gn.gain.linearRampToValueAtTime(.045, t + .01); gn.gain.exponentialRampToValueAtTime(.0001, t + .09); os.connect(gn); gn.connect(SND.bus); os.start(t); os.stop(t + .1);
+  }
+}
+function pour(a, dur) {
+  const ac = SND.ac, s = ac.createBufferSource(), fl = ac.createBiquadFilter(), gn = ac.createGain(); s.buffer = SND.nz; s.loop = true; fl.type = 'bandpass'; fl.Q.value = 2.5;
+  fl.frequency.setValueAtTime(700, a); fl.frequency.linearRampToValueAtTime(1500, a + dur);
+  gn.gain.setValueAtTime(0, a); gn.gain.linearRampToValueAtTime(.07, a + .08); gn.gain.setValueAtTime(.07, a + dur - .08); gn.gain.linearRampToValueAtTime(0, a + dur);
+  s.connect(fl); fl.connect(gn); gn.connect(SND.bus); s.start(a); s.stop(a + dur + .05);
+}
+function drone(a, rise, fadeStart, end) {
+  const ac = SND.ac, gn = ac.createGain(), fl = ac.createBiquadFilter(); fl.type = 'lowpass';
+  fl.frequency.setValueAtTime(140, a); fl.frequency.linearRampToValueAtTime(430, a + rise); fl.frequency.linearRampToValueAtTime(220, a + end);
+  gn.gain.setValueAtTime(0, a); gn.gain.linearRampToValueAtTime(.11, a + rise); gn.gain.setValueAtTime(.11, a + fadeStart); gn.gain.linearRampToValueAtTime(0, a + end);
+  for (const hz of [55, 55.6, 82.4, 110.3]) { const os = ac.createOscillator(); os.type = 'sawtooth'; os.frequency.value = hz; os.connect(fl); os.start(a); os.stop(a + end + .1); }
+  fl.connect(gn); gn.connect(SND.bus);
+}
+
+function buildEvents() {
+  const E = [], add = (t, f) => E.push({ t, f });
+  const MEL = ['E5', 'G5', 'A5', 'G5', 'E5', 'D5', 'C5', 'D5', 'E5', 'G5', 'C6', 'A5', 'G5', 'E5', 'D5', 'C5'];
+  LS.forEach((s, li) => {
+    const n = li + 1, v = n === 5 ? 1 : n, vol = n === 4 ? .07 : .11;
+    [N.G5, N.E5, N.C6].forEach((f, i) => add(s + .06 + i * .13, a => bell(a, f, .07, .9)));
+    MEL.forEach((nm, i) => {
+      const u = 1 + i * .47;
+      if (v === 2 && i >= 6 && i <= 8) { if (i === 6) for (let k = 0; k < 4; k++) add(s + 3.82 + k * .14, a => bell(a, N.D5, .09 - k * .012, .35)); return; }
+      if (v === 3 && i === 7) { add(s + u, a => bell(a, N.Db5, .11, 1.6)); return; }
+      if (v === 3 && i >= 8 && i <= 10) return;
+      add(s + u, a => bell(a, N[nm], vol, 1.2));
+    });
+    add(s + 8.52, a => { bell(a, N.C5, vol * .8, 1.8); bell(a + .02, N.E5, vol * .6, 1.8); bell(a + .04, N.G5, vol * .5, 1.8); });
+    [['C3', 1], ['A2', 2.88], ['F2', 4.76], ['G2', 6.64], ['C3', 8.52]].forEach(([nm, u]) => { if (v === 3 && u > 4 && u < 6) return; add(s + u, a => tone(a, N[nm], n === 4 ? .05 : .08, .02, 1.7)); });
+    add(s + 1.36, chirp); if (v === 2) add(s + 3.26, chirp);
+    const K = v < 4 ? SEATK[v] : null;
+    if (K) {
+      add(s + K.kOn[0], a => noise(a, .05, 'bandpass', 2600, 3, .05));
+      add(s + K.kOn[1], a => { noise(a, .07, 'lowpass', 500, 1, .16); tone(a, 180, .05, .002, .12); });
+      if (K.pour) add(s + K.pour[0], a => pour(a, K.pour[1] - K.pour[0]));
+      if (K.cOn) { add(s + K.cOn[0], a => bell(a, 2400, .025, .12)); add(s + K.cOn[1], a => { bell(a, 2100, .035, .15); noise(a, .03, 'highpass', 3000, 1, .04); }); }
+    }
+    for (let u = 5.6; u < 7.6; u += .125) add(s + u, a => noise(a, .025, 'bandpass', 1500 + Math.random() * 500, 2, .035));
+    const wagEnd = n === 4 ? 13.35 : 8.95;
+    for (let u = 7.95; u < wagEnd; u += (n === 4 && u > 12.9 ? .3 : .2)) add(s + u, a => noise(a, .05, 'lowpass', 300, 1, .1));
+  });
+  const s4 = LS[3];
+  add(s4 + 4.3, a => noise(a, .25, 'lowpass', 700, .7, .06, .08));
+  for (let u = 5.15; u < 8.2; u += .31) add(s4 + u, a => noise(a, .07, 'lowpass', 900, .8, .07, .01));
+  add(36, a => drone(a, TT.touch - 36, 45.4 - 36, 47.2 - 36));
+  add(TT.touch, a => { tone(a, 62, .3, .004, .9); noise(a, .12, 'highpass', 4000, 1, .12); });
+  ROOM.tiles.forEach(tl => { add(TT.touch + .12 + tl.d * .21 + .1, a => bell(a, 2200 + tl.k * 2600, .028, .1)); add(TT.repair + (5.2 - tl.d) * .3 + .12, a => bell(a, 900 + tl.k * 700, .016, .12)); });
+  add(TT.glow, a => { tone(a, N.E6, .07, .25, 2.4); tone(a, N.E6 * 1.498, .03, .4, 2.2); });
+  for (let u = 14.8; u < 16.4; u += .25) add(s4 + u, a => noise(a, .03, 'bandpass', 1300, 2, .04));
+  [N.G5, N.E5, N.D5, N.C5].forEach((f, i) => add(45.45 + i * .42, a => bell(a, f, .1, 1.5)));
+  add(47.15, a => { bell(a, N.C5, .08, 2.2); bell(a, N.E5, .06, 2.2); bell(a, N.G5, .05, 2.2); });
+  [[12.74, 1], [22.04, 1.25]].forEach(([t, k]) => add(t, a => { tone(a, 880 * k, .04, .003, .09, 'square'); tone(a + .09, 1320 * k, .04, .003, .12, 'square'); }));
+  /* 물러날 때: 같은 가락이 방마다 조금씩 어긋난 채 겹친다 */
+  for (let k = 1; k <= 9; k++) MEL.forEach((nm, i) => { const t = LS[4] + 1 + i * .47 + k * .19 + (k % 3) * .11; if (t > TT.pull + k * .3 && t < TT.dark + .9) add(t, a => bell(a, N[nm] * (k % 2 ? 1 : .5) * (1 + (k - 5) * .004), .028 * Math.min(1, (t - TT.pull) / 3), 1.4)); });
+  for (let t = TT.pull + 1; t < TT.dark + .6; t += .21) add(t, a => bell(a, N[MEL[Math.floor(hs(t, 3) * 16)]] * (hs(t, 7) > .5 ? 2 : 1), .014 * Math.min(1, (t - TT.pull) / 4), 1.2));
+  add(TT.dark, a => { SND.bus.gain.setValueAtTime(1, a); SND.bus.gain.linearRampToValueAtTime(0, a + 1.9); SND.wet.gain.setValueAtTime(.35, a); SND.wet.gain.linearRampToValueAtTime(0, a + 2.1); });
+  add(TT.out, a => tone(a, 2600, .03, .001, .05, 'sine', SND.out));
+  E.sort((a, b) => a.t - b.t); SND.ev = E;
+}
+function sndSeek(t) { if (!SND.ac) return; newBus(); let i = 0; while (i < SND.ev.length && SND.ev[i].t < t) i++; SND.idx = i; }
+function sndPump(t) { if (!SND.ac) return; while (SND.idx < SND.ev.length && SND.ev[SND.idx].t < t + .12) { const e = SND.ev[SND.idx++]; try { e.f(SND.ac.currentTime + Math.max(0, e.t - t) + .02); } catch (x) { } } }
+function sndPause() { if (SND.ac) SND.ac.suspend(); }
+function sndResume() { if (SND.ac) SND.ac.resume(); }
+function sndMute() { if (!SND.ac) return; SND.muted = !SND.muted; SND.out.gain.value = SND.muted ? 0 : 1.5; }
+
+'use strict';
+/* 장면을 합치고, 카메라를 움직이고, 재생한다. */
+const B = new Buf(W, RH), sc = mk(W, RH), g = sc.getContext('2d'), cA = mk(W, RH), gA = cA.getContext('2d'), cB = mk(W, RH), gB = cB.getContext('2d');
+const imA = gA.createImageData(W, RH), imB = gB.createImageData(W, RH), fr = mk(W, H), gF = fr.getContext('2d'), stripC = mk(W, H - RH), gS = stripC.getContext('2d');
+const out = document.getElementById('film'), o = out.getContext('2d'), THUMB = [], NTH = 142;
+let SC = 4;
+
+function renderRoom(t) {
+  const w = where(t), u = w.u, v = w.v, per = v === 4 ? breaker(u) : seated(v, u), dog = dogAt(v, u), p = per.p;
+  const birds = [seg(u, 1.3, 3.1)]; if (v === 2) birds.push(seg(u, 3.2, 5.0));
+  drawSky(g, t, u, birds, w.n === 4 ? TT.touch : 1e9, TT.repair);
+  g.drawImage(ROOM.bg, 0, 0); drawClock(g, u); drawFloorLight(g, u);
+  if (!dog.sleep) ellRows(g, dog.x + dog.d * 5, dog.gy + 1, 9, 2, 'rgba(40,24,20,.22)');
+  if (per.front) ellRows(g, p.hip[0], GY + 1, 9, 2.2, 'rgba(40,24,20,.24)');
+  imA.data.fill(0); imB.data.fill(0);
+  if (!per.front) drawPerson(B, imA, p, 'body');
+  gA.putImageData(imA, 0, 0); g.drawImage(cA, 0, 0); g.drawImage(ROOM.front, 0, 0);
+  drawCup(B, imB, per.cup, per.fill);
+  const tip = drawKettle(B, imB, per.kG, per.ka);
+  let eye;
+  if (per.front) { drawPerson(B, imB, p, 'body'); eye = drawDog(B, imB, dog); if (p.view !== 'back') drawPerson(B, imB, p, 'arm'); }
+  else { drawPerson(B, imB, p, 'arm'); eye = drawDog(B, imB, dog); }
+  gB.putImageData(imB, 0, 0); g.drawImage(cB, 0, 0);
+  if (per.pour) { const x = Math.round(tip[0]), y = Math.round(tip[1]), y1 = Math.round(per.cup[1] - 3); R(g, x, y, 1, y1 - y, '#c98a4a'); if (Math.sin(t * 40) > 0) R(g, x, y + 2, 1, 2, '#e3ae6c'); R(g, x + (Math.sin(t * 31) > 0 ? 1 : -1), y1 - 1, 1, 1, '#e3ae6c'); }
+  if (per.steam > 0) for (let i = 0; i < 6; i++) {
+    const yy = (t * 6 + i * 2.3) % 14, xx = Math.sin(t * 1.6 + i * 1.9 + yy * .45) * 1.8;
+    R(g, per.cup[0] + xx, per.cup[1] - 5 - yy, 1, 1, 'rgba(255,255,255,' + ((1 - yy / 14) * .55 * per.steam).toFixed(2) + ')');
+  }
+  if (dog.glow > .02) {
+    g.save(); g.globalCompositeOperation = 'lighter'; const gl = g.createRadialGradient(eye[0] + .5, eye[1] + 1, 0, eye[0] + .5, eye[1] + 1, 4);
+    gl.addColorStop(0, 'rgba(111,240,224,' + (.42 * dog.glow).toFixed(2) + ')'); gl.addColorStop(1, 'rgba(111,240,224,0)'); g.fillStyle = gl; g.fillRect(eye[0] - 8, eye[1] - 8, 17, 17); g.restore(); R(g, eye[0], eye[1], 1, 2, dog.glow > .5 ? '#c8fff6' : '#6ff0e0');
+  }
+  drawLight(g, t, u);
+  drawStrip(w);
+  gF.drawImage(sc, 0, 0); gF.drawImage(stripC, 0, RH);
+}
+
+/* 아래 띠: 누군가가 재고 있는 값. 지난 아침들의 선이 흐리게 남는다 */
+function drawStrip(w) {
+  const hh = H - RH, n = w.n, u = w.u, run = n === 5 ? 1 : n, x0 = 50, span = 262, base = 16, amp = 11;
+  R(gS, 0, 0, W, hh, '#0c0e15'); R(gS, 0, 0, W, 1, n === 4 && u > 9 ? 'rgba(232,105,90,' + (.25 + .5 * unease(4, u)).toFixed(2) + ')' : '#1d2433');
+  for (let i = 0; i < 4; i++) R(gS, 8 + i * 8, 8, 5, 5, i < run ? (i === run - 1 ? '#6ff0e0' : '#2f7f7a') : '#1a2030');
+  for (let i = 0; i <= 9; i++) R(gS, x0 + Math.round(i * span / 9), base + 1, 1, 2, '#1d2433');
+  const trace = (v, u0, len, uMax, col) => {
+    let py = null, lx = x0, ly = base;
+    for (let px = 0; px <= span; px++) {
+      const uu = u0 + px / span * len; if (uu > uMax) break;
+      const y = Math.round(base - cl(unease(v, uu) + (hs(px, v + u0) - .5) * .05) * amp); if (py === null) py = y;
+      R(gS, x0 + px, Math.min(y, py), 1, Math.abs(y - py) + 1, col); py = y; lx = x0 + px; ly = y;
+    }
+    return [lx, ly];
+  };
+  if (n <= 4) for (let k = 1; k < n; k++) trace(k, 0, 9, 9, 'rgba(111,240,224,.2)');
+  let e = trace(run, 0, 9, Math.min(u, 9), n === 4 && u > 9 ? 'rgba(111,240,224,.45)' : '#6ff0e0'), hc = '#d8fff8';
+  if (n === 4 && u > 9) { e = trace(4, 9, 11.6, u, '#e8695a'); hc = '#ffd0c8'; }
+  R(gS, e[0], e[1] - 1, 2, 2, hc);
+}
+
+function makeThumb(k) { renderRoom(k / 3); const c = mk(160, 90), x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(fr, 0, 0, 160, 90); THUMB[k] = c; }
+function allThumbs() { while (THUMB.length < NTH) makeThumb(THUMB.length); }
+
+function present(t) {
+  const S = SC, f = fades(t);
+  if (t >= TT.pull) return pullback(t);
+  o.imageSmoothingEnabled = false;
+  const c = camera(t), z = c.z, dx = cl(W / 2 - c.cx * z, W - W * z, 0), dy = cl(RH / 2 - c.cy * z, RH - RH * z, 0);
+  o.save(); o.beginPath(); o.rect(0, 0, W * S, RH * S); o.clip();
+  o.drawImage(sc, Math.round(dx * S), Math.round(dy * S), Math.round(W * z * S), Math.round(RH * z * S));
+  if (f.w > 0) { o.fillStyle = 'rgba(255,250,236,' + f.w.toFixed(3) + ')'; o.fillRect(0, 0, W * S, RH * S); }
+  if (f.k > 0 && t > 1) { o.fillStyle = 'rgba(10,10,16,' + f.k.toFixed(3) + ')'; o.fillRect(0, 0, W * S, RH * S); }
+  o.restore(); o.drawImage(stripC, 0, RH * S, W * S, (H - RH) * S);
+  if (t <= 1 && f.k > 0) { o.fillStyle = 'rgba(8,9,14,' + f.k.toFixed(3) + ')'; o.fillRect(0, 0, W * S, H * S); }
+}
+
+/* 물러나면 이 방은 수없이 많은 같은 방 가운데 하나다. 방마다 다른 때를 지나고 있다 */
+function pullback(t) {
+  const S = SC, e = ss(t, TT.pull, TT.dark + .7), s = Math.exp(Math.log(.105) * e), cw = W * s * 1.09, ch = H * s * 1.16;
+  const n = Math.ceil(W / cw / 2) + 1, m = Math.ceil(H / ch / 2) + 1, dots = [], ww = W * s * S, hh = H * s * S;
+  o.fillStyle = '#08090e'; o.fillRect(0, 0, W * S, H * S);
+  o.imageSmoothingEnabled = s < .7; o.imageSmoothingQuality = 'high';
+  for (let j = -m; j <= m; j++) for (let i = -n; i <= n; i++) {
+    const x = (W / 2 + i * cw - W * s / 2) * S, y = (H / 2 + j * ch - H * s / 2) * S; if (x > W * S || y > H * S || x + ww < 0 || y + hh < 0) continue;
+    let tt = t;
+    if (i === 0 && j === 0) o.drawImage(fr, x, y, ww, hh);
+    else { tt = (hs(i * 1.7 + 3, j * 2.3 + 5) * 47 + (t - TT.pull)) % 47; const th = THUMB[Math.floor(tt * 3)]; if (th) o.drawImage(th, x, y, ww, hh); }
+    const w2 = where(tt), q = dogAt(w2.v, w2.u);
+    dots.push([x + (q.sleep ? q.x + 9 : q.x + q.d * (16 - q.rear * 6 - q.sit * 2)) * s * S, y + (q.sleep ? q.gy - 5 : q.gy - 17 - q.rear * 8 + q.sit * 2) * s * S]);
+  }
+  const dk = ss(t, TT.dark, TT.dark + 1.4), dd = ss(t, TT.dark - .2, TT.dark + 1.0) * (t < TT.out ? 1 : 0);
+  if (dk > 0) { o.fillStyle = 'rgba(6,7,11,' + dk.toFixed(3) + ')'; o.fillRect(0, 0, W * S, H * S); }
+  if (dd > 0) { const r = Math.max(2, Math.round(S * .75)); for (const d of dots) { o.fillStyle = 'rgba(111,240,224,' + (.16 * dd).toFixed(3) + ')'; o.fillRect(Math.round(d[0]) - r, Math.round(d[1]) - r, r * 3, r * 3); o.fillStyle = 'rgba(111,240,224,' + dd.toFixed(3) + ')'; o.fillRect(Math.round(d[0]), Math.round(d[1]), r, r); } }
+}
+
+/* 재생 */
+let T = 0, playing = false, last = 0, started = false;
+const bar = document.getElementById('bar'), veil = document.getElementById('veil');
+function fit() {
+  SC = Math.max(2, Math.floor(Math.min(innerWidth / W, innerHeight / H) * (devicePixelRatio || 1)));
+  out.width = W * SC; out.height = H * SC; const dp = devicePixelRatio || 1; out.style.width = (W * SC / dp) + 'px'; out.style.height = (H * SC / dp) + 'px';
+}
+function frame(t) { renderRoom(t); present(t); }
+function tick(now) {
+  const dt = Math.min(.1, (now - last) / 1000); last = now;
+  if (playing) { T += dt; if (T >= DUR) { T = 0; sndSeek(0); } }
+  for (let i = 0; i < 3 && THUMB.length < NTH; i++) makeThumb(THUMB.length);
+  frame(started ? T : 1.2); if (playing) sndPump(T);
+  bar.style.width = (T / DUR * 100).toFixed(2) + '%';
+  requestAnimationFrame(tick);
+}
+function setPlay(on) { playing = on; document.body.classList.toggle('paused', !on); if (on) sndResume(); else sndPause(); }
+function begin(sound) { if (started) return; started = true; veil.classList.add('gone'); if (sound) sndInit(); T = 0; sndSeek(0); setPlay(true); }
+function seek(d) { T = cl(T + d, 0, DUR - .05); sndSeek(T); }
+
+buildRoom(); fit(); addEventListener('resize', fit);
+if (Q.has('sheet')) {
+  /* 확인용: 여러 시각을 한 장에 늘어놓는다 */
+  const ts = Q.get('sheet').split(',').map(Number), cols = +(Q.get('cols') || 3), z = +(Q.get('z') || 2), cr = (Q.get('crop') || '0,0,' + W + ',' + H).split(',').map(Number); SC = z; out.width = W * z; out.height = H * z;
+  const sh = document.createElement('canvas'), cw = cr[2] * z, chh = cr[3] * z; sh.width = cw * cols; sh.height = chh * Math.ceil(ts.length / cols); const x = sh.getContext('2d');
+  if (ts.some(t => t >= TT.pull)) allThumbs();
+  ts.forEach((t, i) => { frame(t); const ox = (i % cols) * cw, oy = Math.floor(i / cols) * chh; x.drawImage(out, cr[0] * z, cr[1] * z, cw, chh, ox, oy, cw, chh); x.fillStyle = '#fff'; x.font = '12px monospace'; x.fillText(t.toFixed(2), ox + 4, oy + 12); });
+  document.body.innerHTML = ''; document.body.style.cssText = 'margin:0;background:#000;display:block'; sh.style.cssText = 'display:block'; document.body.appendChild(sh);
+} else if (Q.has('sndtest')) {
+  /* 확인용: 소리 전체를 미리 계산해 초마다 가장 큰 값과 평균 세기를 적는다 */
+  const sr = 44100, oc = new OfflineAudioContext(1, sr * 60, sr); sndInit(oc); let err = 0;
+  for (const e of SND.ev) { try { e.f(e.t + .02); } catch (x) { err++; console.log('ERR ' + e.t + ' ' + x.message); } }
+  oc.startRendering().then(buf => { const d = buf.getChannelData(0), res = []; for (let s = 0; s < 60; s++) { let pk = 0, sq = 0; for (let i = s * sr; i < (s + 1) * sr; i++) { const a = Math.abs(d[i]); if (a > pk) pk = a; sq += a * a; } res.push(pk.toFixed(2) + '/' + Math.sqrt(sq / sr).toFixed(3)); } console.log('SND events=' + SND.ev.length + ' err=' + err + ' ' + res.join(' ')); });
+} else if (Q.has('perf')) {
+  SC = +(Q.get('perf') || 6); out.width = W * SC; out.height = H * SC; allThumbs(); const t0 = performance.now(); let n = 0;
+  for (let t = 0; t < 60; t += .25) { frame(t); n++; } console.log('PERF ' + ((performance.now() - t0) / n).toFixed(2) + ' ms per frame at x' + SC);
+} else if (Q.has('t')) { T = +Q.get('t'); if (T >= TT.pull) allThumbs(); veil.classList.add('gone'); frame(T); }
+else {
+  frame(0);
+  veil.addEventListener('click', () => begin(true));
+  out.addEventListener('click', () => { if (started) setPlay(!playing); });
+  addEventListener('keydown', (ev) => {
+    if (ev.code === 'Space' || ev.code === 'Enter') { ev.preventDefault(); if (!started) begin(true); else setPlay(!playing); }
+    else if (ev.code === 'KeyM') sndMute();
+    else if (ev.code === 'ArrowRight') seek(3); else if (ev.code === 'ArrowLeft') seek(-3);
+  });
+  last = performance.now(); requestAnimationFrame(tick);
+}
+
+</script>
+</body>
+</html>
