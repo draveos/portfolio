@@ -12,7 +12,7 @@ window.FIGURES = window.FIGURES || {};
 /* ---------- 상수와 헬퍼(전역, 노트 파일에서 그대로 사용) ---------- */
 const assets = 'media/shots/';
 const el = document.querySelector('#content');
-const TOPIC_KEY = { '모델': 'model', '드론': 'drone', '에이전트': 'agent' };
+const TOPIC_KEY = { '모델': 'model', '드론': 'drone', '에이전트': 'agent', '게임': 'agent', '교내': 'model' };
 const CATEGORY_LABEL = { '프로젝트': '프로젝트', '실험': '비교 실험', '비교 실험': '비교 실험' };
 const LINK_KIND = {
   live: { order: 0, label: '서비스 이용해보기', icon: '<svg class="cta-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17 17 7M9 7h8v8"/></svg>' },
@@ -107,7 +107,7 @@ function listRow(p) {
   return `<a class="note-row node-card" href="#note/${esc(p.id)}" data-kind="${esc(p.id)}" data-topic="${topicKey(p)}"><div class="node-card-media">${thumb(p)}<span class="badge badge-plain media-category">${esc(p.tag)}</span></div><div class="node-card-content"><span class="node-card-meta">${esc(p.date)}<span>${esc(categoryLabel(p))}${hasLink ? LINK_ICON : ''}</span></span><h3><span>${esc(p.title)}</span></h3><p class="clamp-2">${shows}</p></div><div class="node-card-footer"><span class="chip-row">${chips}</span><span class="node-open">열어보기 <b aria-hidden="true">↗</b></span></div></a>`;
 }
 function filters() {
-  const topics = ['전체', ...['모델', '드론', '에이전트'].filter(t => visibleNotes().some(p => categoryOf(p) === '프로젝트' && p.topic === t))];
+  const topics = ['전체', ...['모델', '드론', '에이전트', '게임', '교내'].filter(t => visibleNotes().some(p => categoryOf(p) === '프로젝트' && p.topic === t))];
   return `<div class="tabs" aria-label="노트 주제">${topics.map(t => `<button class="filter" data-filter="${t}" aria-pressed="${t === selectedTopic}">${t}</button>`).join('')}</div>`;
 }
 function renderList(category) {
